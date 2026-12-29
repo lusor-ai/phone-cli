@@ -1087,6 +1087,23 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// Returns [`InteractError::InvalidTarget`] on invalid text or [`InteractError::Driver`].
     pub fn type_text(&mut self, text: &str, clear: bool) -> Result<(), InteractError> {
         validate_engine_text(text, "type")?;
+        // Key presses without a focused field go to the app itself and can
+        // open other screens, so refuse instead of reporting success (#4).
+        // With an active snapshot the caller has just looked at the screen,
+        // so check that; without one, read the screen first. Focus that the
+        // backend does not report at all (None everywhere) cannot prove the
+        // negative, so only a known all-unfocused screen refuses.
+        let elements: &[InteractElement] = match self.active_snapshot() {
+            Some(screen) => &screen.elements,
+            None => &self.state_ref()?.elements,
+        };
+        let focus_known = elements.iter().any(|el| el.focused.is_some());
+        let focused = elements.iter().any(|el| el.focused == Some(true));
+        if focus_known && !focused {
+            return Err(InteractError::InvalidTarget(
+                "no focused text field: tap a field first, then type".to_string(),
+            ));
+        }
         self.invalidate();
         self.backend
             .type_text(text, clear)
@@ -1253,6 +1270,45 @@ mod tests {
             ));
             Ok(())
         }
+    }
+
+    #[test]
+    fn type_text_refuses_when_no_element_is_focused() {
+        let mut field = sample_el(
+            "Search settings",
+            None,
+            Some("com.example:id/search"),
+            "android.widget.EditText",
+            [0, 0, 100, 40],
+        );
+        field.focused = Some(false);
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, vec![field]));
+        let err = engine.type_text("hello", false).unwrap_err();
+        assert!(matches!(&err, InteractError::InvalidTarget(msg) if msg.contains("no focused")));
+        assert!(!engine
+            .backend()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::TypeText(_, _))));
+    }
+
+    #[test]
+    fn type_text_proceeds_when_an_element_is_focused() {
+        let mut field = sample_el(
+            "",
+            None,
+            Some("com.example:id/search"),
+            "android.widget.EditText",
+            [0, 0, 100, 40],
+        );
+        field.focused = Some(true);
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, vec![field]));
+        engine.type_text("hello", false).expect("type with focus");
+        assert!(engine
+            .backend()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::TypeText(text, false) if text == "hello")));
     }
 
     fn sample_el(
