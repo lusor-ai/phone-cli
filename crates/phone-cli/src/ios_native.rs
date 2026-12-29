@@ -38,6 +38,12 @@ use crate::output::decode_base64;
 const DEFAULT_WDA_URL: &str = "http://127.0.0.1:8100";
 const WDA_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 const WDA_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Screenshot routes tried in order on a `WebDriverAgent` base URL.
+///
+/// The Lusor iOS runner serves screenshots on `/vision/screenshot` and answers
+/// every route outside its allowlist with HTTP 403, while a stock
+/// `WebDriverAgent` reached through `--wda-url` serves `/screenshot`.
+const WDA_SCREENSHOT_PATHS: [&str; 2] = ["/vision/screenshot", "/screenshot"];
 const WEBINSPECTOR_TARGET_WAIT: Duration = Duration::from_secs(3);
 const WEBINSPECTOR_CMD_TIMEOUT: Duration = Duration::from_secs(10);
 const SAFARI_LAUNCH_SETTLE: Duration = Duration::from_millis(400);
@@ -2389,42 +2395,7 @@ impl IosNativeBackend for WdaIosAdapter {
     }
 
     fn screenshot(&mut self, _device: Option<&str>) -> Result<Vec<u8>, String> {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(WDA_SCREENSHOT_TIMEOUT))
-            .build()
-            .new_agent();
-        let endpoint = format!("{}/screenshot", self.url.trim_end_matches('/'));
-        let mut resp = agent
-            .get(&endpoint)
-            .call()
-            .map_err(|e| format!("WDA screenshot failed: {e}"))?;
-        let status = resp.status().as_u16();
-        if !(200..300).contains(&status) {
-            let body = resp.body_mut().read_to_string().unwrap_or_default();
-            return Err(format!("WDA screenshot returned HTTP {status}: {body}"));
-        }
-        let is_png = resp
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.to_ascii_lowercase().contains("image/png"));
-        let raw = resp
-            .body_mut()
-            .read_to_vec()
-            .map_err(|e| format!("failed to read WDA screenshot body: {e}"))?;
-        if is_png || raw.starts_with(&[0x89, b'P', b'N', b'G']) {
-            return Ok(raw);
-        }
-        let parsed: Value = serde_json::from_slice(&raw)
-            .map_err(|e| format!("invalid WDA screenshot JSON: {e}"))?;
-        let b64 = parsed
-            .get("value")
-            .or_else(|| parsed.get("screenshot"))
-            .or_else(|| parsed.get("data"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| "WDA screenshot JSON missing base64 value".to_string())?;
-        decode_base64(b64.strip_prefix("data:image/png;base64,").unwrap_or(b64))
+        wda_screenshot_over_http(&self.url)
     }
 
     fn cdp(&mut self, _device: Option<&str>, _request: &IosCdpRequest) -> Result<Value, String> {
@@ -2435,10 +2406,189 @@ impl IosNativeBackend for WdaIosAdapter {
     }
 }
 
+/// Fetches a screenshot from a `WebDriverAgent` base URL.
+///
+/// Tries each route in [`WDA_SCREENSHOT_PATHS`] in order and returns the first
+/// one that yields PNG bytes, so a Lusor runner and a stock `WebDriverAgent`
+/// both work behind the same `--wda-url`.
+fn wda_screenshot_over_http(base_url: &str) -> Result<Vec<u8>, String> {
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(WDA_SCREENSHOT_TIMEOUT))
+        .build()
+        .new_agent();
+    let base = base_url.trim_end_matches('/');
+    let mut last_err = None;
+    for path in WDA_SCREENSHOT_PATHS {
+        match fetch_wda_screenshot(&agent, &format!("{base}{path}")) {
+            Ok(png) => return Ok(png),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "WDA screenshot returned no route".to_string()))
+}
+
+/// Fetches one screenshot route and decodes a raw PNG or a base64 JSON body.
+fn fetch_wda_screenshot(agent: &ureq::Agent, endpoint: &str) -> Result<Vec<u8>, String> {
+    let mut resp = agent
+        .get(endpoint)
+        .call()
+        .map_err(|e| format!("WDA screenshot failed: {e}"))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(format!("WDA screenshot returned HTTP {status}: {body}"));
+    }
+    let is_png = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("image/png"));
+    let raw = resp
+        .body_mut()
+        .read_to_vec()
+        .map_err(|e| format!("failed to read WDA screenshot body: {e}"))?;
+    if is_png || raw.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Ok(raw);
+    }
+    let parsed: Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("invalid WDA screenshot JSON: {e}"))?;
+    let b64 = parsed
+        .get("value")
+        .or_else(|| parsed.get("screenshot"))
+        .or_else(|| parsed.get("data"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "WDA screenshot JSON missing base64 value".to_string())?;
+    decode_base64(b64.strip_prefix("data:image/png;base64,").unwrap_or(b64))
+}
+
 fn wda_unavailable_fix(is_macos: bool) -> &'static str {
     if is_macos {
         "Run `phone wda start` (physical iPhone) or `phone wda start --simulator` (booted iOS Simulator), pass --wda-url <url>, or use the built-in zero-Xcode iOS 27+ driver."
     } else {
         "Connect an iPhone over a CoreDevice tunnel, SSH loopback forward, USB iproxy, or iOS Simulator and pass --wda-url <url>, or use the built-in zero-Xcode iOS 27+ driver."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// 1x1 transparent PNG used as a screenshot fixture.
+    fn fixture_png() -> Vec<u8> {
+        decode_base64(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        )
+        .expect("decode fixture png")
+    }
+
+    /// Serves one scripted response per connection and returns the paths requested.
+    fn scripted_server(
+        responses: Vec<(&'static str, &'static str, Vec<u8>)>,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+
+        let handle = thread::spawn(move || {
+            let mut paths = Vec::new();
+            for (status_line, content_type, body) in responses {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break Some(stream),
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() >= deadline {
+                                break None;
+                            }
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break None,
+                    }
+                };
+                let Some(ref mut stream) = stream else { break };
+                stream.set_nonblocking(false).expect("set stream blocking");
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+
+                let mut buf = [0u8; 2048];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]).to_string();
+                paths.push(
+                    request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("")
+                        .to_string(),
+                );
+
+                let head = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+            paths
+        });
+
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn wda_screenshot_tries_the_lusor_vision_route_first() {
+        let png = fixture_png();
+        let (base, server) = scripted_server(vec![("200 OK", "image/png", png.clone())]);
+
+        let got = wda_screenshot_over_http(&base).expect("lusor runner screenshot");
+
+        assert_eq!(got, png);
+        assert_eq!(
+            server.join().expect("join server"),
+            vec!["/vision/screenshot".to_string()],
+            "a Lusor runner must be served by its allowlisted route alone"
+        );
+    }
+
+    #[test]
+    fn wda_screenshot_falls_back_to_the_stock_route() {
+        let png = fixture_png();
+        let denied =
+            br#"{"error":"denied_by_policy: GET /* is outside the Lusor endpoint allowlist"}"#
+                .to_vec();
+        let (base, server) = scripted_server(vec![
+            ("403 Forbidden", "application/json", denied),
+            ("200 OK", "image/png", png.clone()),
+        ]);
+
+        let got = wda_screenshot_over_http(&base).expect("stock WebDriverAgent screenshot");
+
+        assert_eq!(got, png);
+        assert_eq!(
+            server.join().expect("join server"),
+            vec!["/vision/screenshot".to_string(), "/screenshot".to_string()],
+            "a stock WebDriverAgent must still be reached after the Lusor route is refused"
+        );
+    }
+
+    #[test]
+    fn wda_screenshot_decodes_a_base64_json_body() {
+        let png = fixture_png();
+        let encoded = format!(
+            r#"{{"value":"{}"}}"#,
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        );
+        let (base, server) =
+            scripted_server(vec![("200 OK", "application/json", encoded.into_bytes())]);
+
+        let got = wda_screenshot_over_http(&base).expect("base64 json screenshot");
+
+        assert_eq!(got, png);
+        let _ = server.join();
     }
 }
