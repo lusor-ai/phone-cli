@@ -2235,8 +2235,8 @@ impl<B: InteractBackend> InteractEngine<B> {
                     "snapshot ref \"{}\" belongs to snapshot seq {expected}, but current snapshot seq is {current_seq}",
                     parsed.canonical_ref
                 ),
-                (Some((_, count)), _) => format!(
-                    "snapshot ref \"{}\" was not found on snapshot seq {current_seq} (snapshot lists {count} elements)",
+                (Some((searched_seq, count)), _) => format!(
+                    "snapshot ref \"{}\" was not found on snapshot seq {searched_seq} (element count: {count}, current seq: {current_seq})",
                     parsed.canonical_ref
                 ),
             };
@@ -3036,6 +3036,47 @@ mod tests {
             .expect_err("NUL must be rejected");
         assert!(matches!(err, InteractError::InvalidTarget(_)));
         assert_eq!(engine.backend().calls, vec![Call::ReadScreen]);
+    }
+
+    #[test]
+    fn missing_ref_reports_the_snapshot_that_was_searched() {
+        let row = sample_el(
+            "Display",
+            None,
+            None,
+            "android.widget.Button",
+            [10, 20, 100, 40],
+        );
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, vec![row]));
+        let first = engine.state().expect("initial snapshot");
+        engine.backend_mut().screen.elements.push(sample_el(
+            "Screen mode",
+            None,
+            None,
+            "android.widget.Button",
+            [10, 80, 100, 40],
+        ));
+        let err = engine
+            .tap(&Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(first.seq),
+            })
+            .expect_err("e1 is missing from the initial snapshot");
+        let InteractError::StaleRef(stale) = err else {
+            panic!("expected stale ref");
+        };
+        assert_eq!(stale.current_seq, 2);
+        let fresh = stale.screen.expect("replacement snapshot");
+        assert_eq!(fresh.elements.len(), 2);
+        assert_eq!(fresh.elements[1].r#ref.as_deref(), Some("e1"));
+        assert!(stale.reason.contains("snapshot seq 1"), "{}", stale.reason);
+        assert!(stale.reason.contains("element count: 1"), "{}", stale.reason);
+        assert!(stale.reason.contains("current seq: 2"), "{}", stale.reason);
+        assert!(engine
+            .backend()
+            .calls
+            .iter()
+            .all(|call| matches!(call, Call::ReadScreen)));
     }
 
     #[test]
