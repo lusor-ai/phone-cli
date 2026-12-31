@@ -2150,7 +2150,9 @@ impl AdbClient {
     /// (API 33+) or when the SDK level is unavailable. On Android 12/12L (API 31-32)
     /// and older, `input keycombination` dispatches keys with `metaState=0` and would
     /// type a literal `a`, so this skips `keycombination` and falls through directly
-    /// to `KEYCODE_MOVE_END` plus 200 `KEYCODE_DEL` events.
+    /// to `KEYCODE_MOVE_END` plus one `KEYCODE_DEL` per character in the focused
+    /// `EditText`, because surplus deletes can move into a previous field (Material
+    /// time picker). Sends 200 deletes when that length cannot be read.
     ///
     /// # Errors
     ///
@@ -2164,13 +2166,35 @@ impl AdbClient {
         if !skip_keycombination && matches!(self.ctrl_combination(KEYCODE_A), Ok(true)) {
             return self.keyevent(KEYCODE_DEL);
         }
+        let del_count = self
+            .focused_text_len()
+            .unwrap_or(CLEAR_FALLBACK_DEL_COUNT)
+            .min(CLEAR_FALLBACK_DEL_COUNT);
+        if del_count == 0 {
+            return Ok(());
+        }
         self.keyevent(KEYCODE_MOVE_END)?;
-        let mut del_args = Vec::with_capacity(2 + CLEAR_FALLBACK_DEL_COUNT);
+        let mut del_args = Vec::with_capacity(2 + del_count);
         del_args.push("input");
         del_args.push("keyevent");
-        del_args.extend(std::iter::repeat_n("67", CLEAR_FALLBACK_DEL_COUNT));
+        del_args.extend(std::iter::repeat_n("67", del_count));
         self.run_shell_checked(&del_args, "shell input keyevent")?;
         Ok(())
+    }
+
+    /// Character count of the focused single-line `EditText`, or `None` when it cannot be
+    /// trusted (no such node, password, multi-line text, or a failed UI dump).
+    fn focused_text_len(&self) -> Option<usize> {
+        let xml = self.dump_ui_xml().ok()?;
+        let node = parse_uiautomator_hierarchy(&xml, None)
+            .nodes
+            .into_iter()
+            .find(|n| n.flags.focused && n.class_name == "android.widget.EditText")?;
+        if node.flags.password == Some(true) {
+            return None;
+        }
+        let text = node.text.unwrap_or_default();
+        (!text.contains('\n')).then(|| text.chars().count())
     }
 
     fn type_ascii_chunks(&self, line: &str) -> Result<(), AdbError> {
@@ -3639,11 +3663,12 @@ exit 0"#,
 
         let calls = std::fs::read_to_string(&log).expect("read log");
         let lines: Vec<&str> = calls.lines().collect();
-        assert_eq!(lines.len(), 4);
         assert!(lines[0].ends_with("shell getprop ro.build.version.sdk"));
         assert!(lines[1].ends_with("shell input keycombination 113 29"));
-        assert!(lines[2].ends_with("shell input keyevent 123"));
-        let del_count = lines[3]
+        assert!(calls.contains("shell input keyevent 123"), "{calls}");
+        let del_count = lines
+            .last()
+            .unwrap_or(&"")
             .split_whitespace()
             .filter(|tok| *tok == "67")
             .count();
@@ -3842,6 +3867,35 @@ exit 0"#,
                 .filter(|tok| *tok == "67")
                 .count();
             assert_eq!(del_count, CLEAR_FALLBACK_DEL_COUNT);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_focused_deletes_only_the_focused_field_length_on_android_12() {
+        for (text, expected) in [("00", 2), ("", 0)] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let log = tmp.path().join("calls.log");
+            let stub = write_stub_adb(
+                tmp.path(),
+                &format!(
+                    r#"printf '%s\n' "$*" >> "{}"
+if [ "$4" = "getprop" ]; then
+  printf '31\n'
+fi
+if [ "$4" = "uiautomator" ]; then
+  printf '%s' '<hierarchy rotation="0"><node class="android.widget.EditText" text="{text}" focused="true" enabled="true" bounds="[0,0][100,100]" /></hierarchy>'
+fi
+exit 0"#,
+                    log.display()
+                ),
+            );
+            let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+            client.clear_focused().expect("clear focused");
+
+            let calls = std::fs::read_to_string(&log).expect("read log");
+            let dels = calls.split_whitespace().filter(|tok| *tok == "67").count();
+            assert_eq!(dels, expected, "{calls}");
         }
     }
 
