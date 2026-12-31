@@ -68,6 +68,7 @@ fn s(slice: &[&str]) -> Vec<String> {
 struct MockBackend {
     device_size: Option<ScreenSize>,
     size_reads: usize,
+    keyboard: Option<Frame>,
     platform: Option<Platform>,
     reads: usize,
     taps: Vec<Point>,
@@ -154,6 +155,10 @@ impl InteractBackend for MockBackend {
     fn current_screen_size(&mut self) -> Option<ScreenSize> {
         self.size_reads += 1;
         self.device_size
+    }
+
+    fn soft_keyboard_frame(&mut self) -> Option<Frame> {
+        self.keyboard
     }
 
     fn tap(&mut self, point: Point) -> Result<(), String> {
@@ -834,6 +839,88 @@ fn repeated_scrolls_and_swipes_stay_on_the_real_screen() {
             }
         }
     }
+}
+
+type ScrollRun = (Result<CommandOutput, CliError>, Vec<(Point, Point, u32)>);
+
+fn scroll_with_keyboard(keyboard: Option<Frame>, direction: Direction, amount: f64) -> ScrollRun {
+    let mut engine = InteractEngine::new(MockBackend {
+        device_size: Some(ScreenSize::new(1080, 2400)),
+        keyboard,
+        ..MockBackend::sample_android()
+    });
+    // No snapshot first: typing drops it, so a scroll right after `type` has none.
+    let out = execute_engine_scroll(&mut engine, direction, amount);
+    (out, engine.backend().swipes.clone())
+}
+
+#[test]
+fn scroll_stays_above_an_open_keyboard() {
+    let top = 1500;
+    let keyboard = Some([0, top, 1080, 900]);
+    for direction in [Direction::Down, Direction::Up] {
+        for amount in [0.2, 0.6, 0.95] {
+            let (out, swipes) = scroll_with_keyboard(keyboard, direction, amount);
+            let out = out.expect("scroll");
+            assert_eq!(swipes.len(), 1);
+            let (start, end, _) = swipes[0];
+            assert!(
+                start.y < top && end.y < top,
+                "{direction:?} {amount}: {start:?} to {end:?} touches the keyboard"
+            );
+            assert!(start.y > 0 && end.y > 0);
+            assert_eq!(
+                end.y < start.y,
+                direction == Direction::Down,
+                "the direction must not change"
+            );
+            let (planned_start, planned_end) =
+                scroll_points_for_direction(direction, ScreenSize::new(1080, 2400), amount);
+            assert_eq!(
+                start.y.min(end.y),
+                planned_start.y.min(planned_end.y),
+                "the end above the keyboard must not move"
+            );
+            assert_eq!(out.json["start"]["y"], json!(start.y));
+            assert_eq!(out.json["end"]["y"], json!(end.y));
+        }
+    }
+}
+
+#[test]
+fn scroll_is_unchanged_when_it_misses_the_keyboard() {
+    for direction in [
+        Direction::Down,
+        Direction::Up,
+        Direction::Left,
+        Direction::Right,
+    ] {
+        let (out, closed) = scroll_with_keyboard(None, direction, 0.2);
+        out.expect("scroll with the keyboard closed");
+        let (start, end) = scroll_points_for_direction(direction, ScreenSize::new(1080, 2400), 0.2);
+        assert_eq!((closed[0].0, closed[0].1), (start, end));
+
+        let (out, open) = scroll_with_keyboard(Some([0, 1700, 1080, 700]), direction, 0.2);
+        out.expect("scroll that ends above the keyboard");
+        assert_eq!(open, closed);
+    }
+}
+
+#[test]
+fn sideways_scroll_moves_above_a_tall_keyboard() {
+    let (out, swipes) = scroll_with_keyboard(Some([0, 1000, 1080, 1400]), Direction::Right, 0.6);
+    out.expect("scroll");
+    let (start, end, _) = swipes[0];
+    assert!(start.y < 1000 && start.y == end.y);
+    assert!(end.x < start.x);
+}
+
+#[test]
+fn scroll_reports_an_error_when_the_keyboard_leaves_no_room() {
+    let (out, swipes) = scroll_with_keyboard(Some([0, 380, 1080, 2020]), Direction::Down, 0.6);
+    let err = out.expect_err("nothing above the keyboard to swipe on");
+    assert_eq!(err.code, "keyboard_open");
+    assert!(swipes.is_empty(), "must not type into the field");
 }
 
 #[test]

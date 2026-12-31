@@ -32,11 +32,12 @@ use lusor_drivers::adb::{
     classify_android_form_factor, clipboard_unsupported_reason, encode_adb_text_args,
     is_android_permission_prompt, media_session_dispatch_failed, parse_current_display_size,
     parse_foreground_activity, parse_foreground_package, parse_pm_path_installed,
-    parse_pm_uninstall_succeeded, validate_android_text, validate_open_url, validate_package_name,
-    AdbConnection, AdbDevice, AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND,
-    ANDROID_FOREGROUND_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
+    parse_pm_uninstall_succeeded, parse_soft_keyboard_frame, validate_android_text,
+    validate_open_url, validate_package_name, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
+    FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
+    ANDROID_SOFT_KEYBOARD_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
 };
-use lusor_drivers::interact::RawScreen;
+use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, Bulk, Direction as UsbDirection, In, Out, TransferError};
@@ -4061,6 +4062,16 @@ impl DirectAdbSession {
     pub fn current_display_size(&mut self) -> Result<ScreenSize, DirectAdbError> {
         let out = self.shell(ANDROID_DISPLAY_SIZE_COMMAND)?;
         parse_current_display_size(&out).map_or_else(|| self.wm_size(), Ok)
+    }
+
+    /// Reads where the on-screen keyboard is, or `None` when it is closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] on stream failure.
+    pub fn soft_keyboard_frame(&mut self) -> Result<Option<Frame>, DirectAdbError> {
+        let out = self.shell(ANDROID_SOFT_KEYBOARD_COMMAND)?;
+        Ok(parse_soft_keyboard_frame(&out))
     }
 
     /// Probes Android device form factor and OS variant over shell.

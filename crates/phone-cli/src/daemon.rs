@@ -213,6 +213,10 @@ impl InteractBackend for BoxedWarmBackend {
         self.inner.current_screen_size()
     }
 
+    fn soft_keyboard_frame(&mut self) -> Option<Frame> {
+        self.inner.soft_keyboard_frame()
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.inner.tap(point)
     }

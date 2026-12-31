@@ -495,6 +495,56 @@ pub fn scroll_points_for_direction(
     swipe_points_for_direction(finger_dir, screen, amount)
 }
 
+/// Gap kept between a scroll and the top edge of the on-screen keyboard.
+const KEYBOARD_MARGIN_PX: i32 = 16;
+/// Shortest vertical scroll worth sending above the keyboard.
+const MIN_SCROLL_ABOVE_KEYBOARD_PX: i32 = 80;
+
+/// Trims a scroll that would touch the on-screen `keyboard` so it stays above the keys.
+///
+/// Only the part over the keyboard changes, so a scroll that starts on a list still starts there.
+/// Returns the points unchanged when they already miss the keyboard, and `None` when there is no
+/// room left above it.
+#[must_use]
+pub(crate) fn scroll_points_above_keyboard(
+    start: Point,
+    end: Point,
+    screen: ScreenSize,
+    keyboard: Frame,
+) -> Option<(Point, Point)> {
+    let [left, top, width, height] = keyboard;
+    let safe_bottom = top.saturating_sub(KEYBOARD_MARGIN_PX);
+    let hits_keyboard = width > 0
+        && height > 0
+        && start.x.max(end.x) >= left
+        && start.x.min(end.x) < left.saturating_add(width)
+        && start.y.max(end.y) > safe_bottom
+        && start.y.min(end.y) < top.saturating_add(height);
+    if !hits_keyboard {
+        return Some((start, end));
+    }
+    let upper = start.y.min(end.y);
+    let travel = (end.y - start.y).abs().min(MIN_SCROLL_ABOVE_KEYBOARD_PX);
+    let new_upper = upper.min(safe_bottom.saturating_sub(travel));
+    // A swipe moved up into the status bar or app bar can open the notification shade.
+    let top_bars = i32::try_from(screen.height).unwrap_or(i32::MAX) / 7;
+    if new_upper < upper && new_upper < top_bars {
+        return None;
+    }
+    let (start_y, end_y) = match end.y.cmp(&start.y) {
+        std::cmp::Ordering::Less => (safe_bottom, new_upper),
+        std::cmp::Ordering::Equal => (new_upper, new_upper),
+        std::cmp::Ordering::Greater => (new_upper, safe_bottom),
+    };
+    Some((
+        Point {
+            y: start_y,
+            ..start
+        },
+        Point { y: end_y, ..end },
+    ))
+}
+
 /// Returns `true` when `target` looks like a URL with a scheme (`https://`, `mailto:`, `tel:`, ...).
 #[must_use]
 pub fn is_url_target(target: &str) -> bool {
@@ -878,6 +928,17 @@ impl InteractBackend for LocalAdbBackend {
                 .ok()?
                 .current_display_size()
                 .ok(),
+        }
+    }
+
+    fn soft_keyboard_frame(&mut self) -> Option<Frame> {
+        match &self.transport {
+            AdbTransportMode::System(client) => client.soft_keyboard_frame().ok()?,
+            AdbTransportMode::Direct { .. } => self
+                .ensure_direct_session()
+                .ok()?
+                .soft_keyboard_frame()
+                .ok()?,
         }
     }
 
@@ -4692,6 +4753,11 @@ impl InteractBackend for LocalEngineBackend {
         self.inner.current_screen_size()
     }
 
+    fn soft_keyboard_frame(&mut self) -> Option<Frame> {
+        self.check_active_lease().ok()?;
+        self.inner.soft_keyboard_frame()
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.check_active_lease()?;
         self.inner.tap(point)
@@ -5017,6 +5083,16 @@ impl InteractBackend for BoxedLocalBackend {
             Self::Vphone(b) => b.current_screen_size(),
             Self::X86sim(b) => b.current_screen_size(),
             Self::MacOs(b) => b.current_screen_size(),
+        }
+    }
+
+    fn soft_keyboard_frame(&mut self) -> Option<Frame> {
+        match self {
+            Self::Android(b) => b.soft_keyboard_frame(),
+            Self::Ios(b) => b.soft_keyboard_frame(),
+            Self::Vphone(b) => b.soft_keyboard_frame(),
+            Self::X86sim(b) => b.soft_keyboard_frame(),
+            Self::MacOs(b) => b.soft_keyboard_frame(),
         }
     }
 
@@ -5861,7 +5937,16 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
     humanize: bool,
 ) -> Result<CommandOutput, CliError> {
     let screen = gesture_screen_size(engine);
-    let (start, end) = scroll_points_for_direction(direction, screen, amount);
+    let (mut start, mut end) = scroll_points_for_direction(direction, screen, amount);
+    if let Some(keyboard) = engine.backend_mut().soft_keyboard_frame() {
+        (start, end) =
+            scroll_points_above_keyboard(start, end, screen, keyboard).ok_or_else(|| {
+                CliError::runtime(
+                    "keyboard_open",
+                    "the on-screen keyboard leaves no room to scroll; close it with `phone press back` and try again",
+                )
+            })?;
+    }
     let (actual_start, actual_end, swipe_meta) = if humanize {
         let outcome = engine
             .swipe_humanized(start, end, DEFAULT_SCROLL_DURATION_MS, Some(screen))

@@ -1105,6 +1105,14 @@ pub trait InteractBackend {
         None
     }
 
+    /// Reads where the on-screen keyboard is right now, in screen pixels.
+    ///
+    /// Used to keep scrolls off the keys. Returns `None` when the keyboard is closed or the driver
+    /// cannot tell.
+    fn soft_keyboard_frame(&mut self) -> Option<Frame> {
+        None
+    }
+
     /// Taps the given coordinates.
     ///
     /// # Errors

@@ -17,6 +17,7 @@ use lusor_format::{format_elements, FormatOptions, FormatResult, PressKey, Struc
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::interact::Frame;
 use crate::uiautomator::{has_active_window, parse_uiautomator_hierarchy, ScreenSize};
 
 const START_ADB_HINT: &str = "Start the adb server (adb start-server) and reconnect your Android phone over Wi-Fi (adb connect or Wireless Debugging), USB, or an Android Emulator.";
@@ -31,6 +32,9 @@ pub const ANDROID_FOREGROUND_COMMAND: &str =
 /// Fixed `adb shell` command that reads the current size of each logical Android display.
 pub const ANDROID_DISPLAY_SIZE_COMMAND: &str =
     "dumpsys window displays | grep -E 'mDisplayId=|cur='";
+/// Fixed `adb shell` command that reads where the on-screen keyboard is on each Android display.
+pub const ANDROID_SOFT_KEYBOARD_COMMAND: &str =
+    "dumpsys window displays | grep -E 'mDisplayId=|InsetsSource .*type=(ime|ITYPE_IME) '";
 /// Android system packages that host runtime permission prompts.
 pub const ANDROID_PERMISSION_PROMPT_PACKAGES: &[&str] = &[
     "com.google.android.permissioncontroller",
@@ -1043,6 +1047,53 @@ pub fn parse_current_display_size(stdout: &str) -> Option<ScreenSize> {
     None
 }
 
+/// Parses the default display's visible on-screen keyboard from [`ANDROID_SOFT_KEYBOARD_COMMAND`]
+/// output.
+///
+/// Returns `None` when the keyboard is hidden or covers nothing.
+#[must_use]
+pub fn parse_soft_keyboard_frame(stdout: &str) -> Option<Frame> {
+    let mut on_default_display = true;
+    for line in stdout.lines() {
+        if let Some((_, rest)) = line.split_once("mDisplayId=") {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            on_default_display = &rest[..digits] == "0";
+        }
+        let is_visible_keyboard = line
+            .split_whitespace()
+            .any(|token| matches!(token, "type=ime" | "type=ITYPE_IME"))
+            && line.split_whitespace().any(|token| token == "visible=true");
+        if !on_default_display || !is_visible_keyboard {
+            continue;
+        }
+        let frame = line
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix("frame="))
+            .and_then(parse_corner_bounds);
+        if frame.is_some() {
+            return frame;
+        }
+    }
+    None
+}
+
+/// Parses `[left,top][right,bottom]` into a non-empty `[x, y, width, height]` frame.
+fn parse_corner_bounds(bounds: &str) -> Option<Frame> {
+    let (top_left, bottom_right) = bounds
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .split_once("][")?;
+    let corner = |text: &str| -> Option<(i32, i32)> {
+        let (x, y) = text.split_once(',')?;
+        Some((x.parse().ok()?, y.parse().ok()?))
+    };
+    let (left, top) = corner(top_left)?;
+    let (right, bottom) = corner(bottom_right)?;
+    let width = right.checked_sub(left)?;
+    let height = bottom.checked_sub(top)?;
+    (width > 0 && height > 0).then_some([left, top, width, height])
+}
+
 fn parse_wm_size_prefix(stdout: &str, prefix: &str) -> Option<ScreenSize> {
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -1880,6 +1931,22 @@ impl AdbClient {
             .ok()
             .and_then(|out| parse_current_display_size(&String::from_utf8_lossy(&out.stdout)));
         current.map_or_else(|| self.wm_size(), Ok)
+    }
+
+    /// Reads where the on-screen keyboard is, or `None` when it is closed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the shell command cannot run.
+    pub fn soft_keyboard_frame(&self) -> Result<Option<Frame>, AdbError> {
+        let out = self.run_raw_with_timeout(
+            &["shell", ANDROID_SOFT_KEYBOARD_COMMAND],
+            "shell dumpsys window displays",
+            self.timeout.min(DISPLAY_SIZE_TIMEOUT),
+        )?;
+        Ok(parse_soft_keyboard_frame(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
     }
 
     /// Dumps the raw Android accessibility hierarchy XML via `uiautomator dump`.
@@ -3169,6 +3236,36 @@ esac"#,
             client.current_display_size().expect("size"),
             ScreenSize::new(720, 1600)
         );
+    }
+
+    #[test]
+    fn parses_the_visible_keyboard_on_the_default_display() {
+        // Android 15 on a Samsung phone, with the keyboard open and then closed.
+        let open = "  Display: mDisplayId=0 (organized)
+        InsetsSource id=3 type=ime frame=[0,1392][1080,2400] visibleFrame=[0,1392][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+        mSource=InsetsSource id=3 type=ime frame=[0,1392][1080,2400] visibleFrame=[0,1392][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
+";
+        let closed = "  Display: mDisplayId=0 (organized)
+        InsetsSource id=3 type=ime frame=[0,0][0,0] visibleFrame=[0,1392][1080,2400] visible=false flags= sideHint=NONE boundingRects=null
+";
+        assert_eq!(parse_soft_keyboard_frame(open), Some([0, 1392, 1080, 1008]));
+        assert_eq!(parse_soft_keyboard_frame(closed), None);
+        assert_eq!(parse_soft_keyboard_frame(""), None);
+
+        let older_name = "InsetsSource type=ITYPE_IME frame=[0,900][720,1600] visible=true";
+        assert_eq!(
+            parse_soft_keyboard_frame(older_name),
+            Some([0, 900, 720, 700])
+        );
+        for ignored in [
+            "InsetsSource id=3 type=ime frame=[0,1392][1080,2400] visible=false",
+            "InsetsSource id=3 type=ime frame=[0,0][0,0] visible=true",
+            "InsetsSource id=3 type=ime frame=[0,x][1080,2400] visible=true",
+            "InsetsSource id=1 type=navigationBars frame=[0,2265][1080,2400] visible=true",
+            "Display: mDisplayId=2\nInsetsSource id=3 type=ime frame=[0,400][800,600] visible=true",
+        ] {
+            assert_eq!(parse_soft_keyboard_frame(ignored), None, "{ignored}");
+        }
     }
 
     #[test]
