@@ -4140,6 +4140,25 @@ impl DirectAdbSession {
         Ok(out)
     }
 
+    /// Runs a launch command and fails when Android says nothing was opened.
+    fn launch_checked(&mut self, command: &str, label: &str) -> Result<(), DirectAdbError> {
+        let out = self.shell(command)?;
+        // `am start` echoes the intent, so a link or activity named "Error" is not a failure.
+        let failure = out
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("Starting: Intent"))
+            .skip_while(|line| !has_android_shell_error(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if failure.is_empty() {
+            return Ok(());
+        }
+        Err(DirectAdbError::Protocol(format!(
+            "{label} failed: {}",
+            first_diagnostic_line(&failure)
+        )))
+    }
+
     fn android_sdk_level(&mut self) -> Result<Option<u32>, DirectAdbError> {
         if let CachedSdkLevel::Probed(cached) = self.sdk_level {
             return Ok(cached);
@@ -4390,7 +4409,7 @@ impl DirectAdbSession {
                 "invalid Android package identifier \"{app}\""
             )));
         }
-        let cmd = if let Some(act) = activity {
+        let (cmd, label) = if let Some(act) = activity {
             let act_trimmed = act.trim();
             if act_trimmed.is_empty()
                 || !act_trimmed
@@ -4401,14 +4420,19 @@ impl DirectAdbSession {
                     "invalid Android activity \"{act}\""
                 )));
             }
-            format!("am start -n {trimmed}/{act_trimmed}")
+            (
+                format!("am start -n {trimmed}/{act_trimmed}"),
+                "shell am start",
+            )
         } else if trimmed.contains('/') {
-            format!("am start -n {trimmed}")
+            (format!("am start -n {trimmed}"), "shell am start")
         } else {
-            format!("monkey -p {trimmed} -c android.intent.category.LAUNCHER 1")
+            (
+                format!("monkey -p {trimmed} -c android.intent.category.LAUNCHER 1"),
+                "shell monkey",
+            )
         };
-        let _ = self.shell(&cmd)?;
-        Ok(())
+        self.launch_checked(&cmd, label)
     }
 
     /// Opens a URL via `am start -a android.intent.action.VIEW -d <url>`.
@@ -4423,11 +4447,13 @@ impl DirectAdbSession {
             ));
         }
         validate_open_url(url).map_err(|err| DirectAdbError::InvalidInput(err.to_string()))?;
-        let _ = self.shell(&format!(
-            "am start -a android.intent.action.VIEW -d {}",
-            single_quote_sh(url)
-        ))?;
-        Ok(())
+        self.launch_checked(
+            &format!(
+                "am start -a android.intent.action.VIEW -d {}",
+                single_quote_sh(url)
+            ),
+            "shell am start",
+        )
     }
 
     /// Checks whether an Android package is installed via language-independent `pm path`.
@@ -5893,6 +5919,77 @@ mod tests {
                 .contains("NullPointerException: Attempt to get length of null array"),
             "unexpected text error: {text_err}"
         );
+
+        drop(session);
+        server.join().expect("mock phone");
+    }
+
+    #[test]
+    fn direct_adb_open_reports_launch_failures() {
+        let (mut session, server) = super::test_support::mock_shell_session("DIRECT", |dest| {
+            let reply = if dest.starts_with("shell:monkey ") {
+                "  bash arg: -p\n  bash arg: com.example.missing\n** No activities found to run, monkey aborted.\n"
+            } else if dest.starts_with("shell:am start -n ") {
+                "Starting: Intent { cmp=com.example/.Missing }\nError type 3\nError: Activity class {com.example/com.example.Missing} does not exist.\n"
+            } else {
+                "Starting: Intent { act=android.intent.action.VIEW dat=nosuchscheme://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nosuchscheme://x flg=0x10000000 }\n"
+            };
+            Some(reply.as_bytes().to_vec())
+        });
+
+        let app_err = session
+            .am_start("com.example.missing", None)
+            .expect_err("missing app reported as opened");
+        assert!(
+            app_err
+                .to_string()
+                .ends_with("** No activities found to run, monkey aborted."),
+            "{app_err}"
+        );
+
+        let activity_err = session
+            .am_start("com.example", Some(".Missing"))
+            .expect_err("missing activity reported as opened");
+        assert!(
+            activity_err.to_string().contains("Error type 3"),
+            "{activity_err}"
+        );
+
+        let url_err = session
+            .open_url("nosuchscheme://x")
+            .expect_err("unhandled link reported as opened");
+        assert!(
+            url_err.to_string().contains("Error: Activity not started"),
+            "{url_err}"
+        );
+
+        drop(session);
+        server.join().expect("mock phone");
+    }
+
+    #[test]
+    fn direct_adb_open_accepts_successful_launches() {
+        let (mut session, server) = super::test_support::mock_shell_session("DIRECT", |dest| {
+            let reply = if dest.starts_with("shell:monkey ") {
+                "Events injected: 1\n## Network stats: elapsed time=20ms (0ms mobile, 0ms wifi, 20ms not connected)\n"
+            } else if dest.contains("/Error") {
+                // `am` echoes the link, so a path named Error is not a failure.
+                "Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/Error }\n"
+            } else {
+                "Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/ }\nWarning: Activity not started, its current task has been brought to the front\n"
+            };
+            Some(reply.as_bytes().to_vec())
+        });
+
+        session
+            .am_start("com.android.settings", None)
+            .expect("app launch");
+        session
+            .open_url("https://example.com/Error")
+            .expect("link containing Error");
+        session
+            .open_url("https://example.com/")
+            .expect("link already open");
 
         drop(session);
         server.join().expect("mock phone");
