@@ -46,6 +46,46 @@ pub struct PersistedSession {
     pub snapshot: Option<SnapshotScreen>,
 }
 
+/// On-disk form of a [`PersistedSession`].
+///
+/// `InteractElement::clickable` is left out of the element schema, but the continuity check needs
+/// it to tell a clickable row from passive edge chrome, so it is stored beside the session.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionFile<S> {
+    #[serde(flatten)]
+    session: S,
+    /// Indexes of the clickable elements in `snapshot`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clickable_elements: Vec<usize>,
+}
+
+impl<'a> SessionFile<&'a PersistedSession> {
+    fn new(session: &'a PersistedSession) -> Self {
+        let elements = session.snapshot.iter().flat_map(|snap| &snap.elements);
+        Self {
+            session,
+            clickable_elements: elements
+                .enumerate()
+                .filter_map(|(idx, el)| el.clickable.then_some(idx))
+                .collect(),
+        }
+    }
+}
+
+impl SessionFile<PersistedSession> {
+    fn into_session(mut self) -> PersistedSession {
+        if let Some(snapshot) = &mut self.session.snapshot {
+            for idx in self.clickable_elements {
+                if let Some(el) = snapshot.elements.get_mut(idx) {
+                    el.clickable = true;
+                }
+            }
+        }
+        self.session
+    }
+}
+
 /// Builds a deterministic endpoint identity key from explicit transport overrides.
 ///
 /// Returns `None` when no transport override is set.
@@ -478,13 +518,13 @@ pub fn load_session_optional(
     let raw = fs::read_to_string(&path).map_err(|err| {
         CliError::runtime("io_error", format!("failed to read session file: {err}"))
     })?;
-    let session: PersistedSession = serde_json::from_str(&raw).map_err(|err| {
+    let file: SessionFile<PersistedSession> = serde_json::from_str(&raw).map_err(|err| {
         CliError::bad_request(
             "invalid_session",
             format!("corrupt session file \"{key}\": {err}"),
         )
     })?;
-    Ok(Some(session))
+    Ok(Some(file.into_session()))
 }
 
 /// Atomically writes a [`PersistedSession`] to `<sessions_dir>/<key>.json` with `0700`/`0600` modes.
@@ -507,7 +547,7 @@ pub fn save_session(sessions_dir: &Path, session: &PersistedSession) -> Result<(
         }
     }
 
-    let encoded = serde_json::to_string_pretty(session).map_err(|err| {
+    let encoded = serde_json::to_string_pretty(&SessionFile::new(session)).map_err(|err| {
         CliError::runtime(
             "serialize_error",
             format!("failed to encode session: {err}"),
