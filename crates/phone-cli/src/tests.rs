@@ -907,65 +907,6 @@ fn session_persistence_and_locking_work_atomically() {
     let _lock2 = SessionLockGuard::acquire(tmp.path(), &key).expect("relock");
 }
 
-/// Jetpack Compose and web rows are clickable `android.view.View` nodes whose text sits in a child.
-/// The last row of an edge-to-edge list has the size and place of a navigation bar.
-#[test]
-fn saved_session_keeps_clickable_edge_row_in_ref_continuity_check() {
-    let row = |bounds: &str, text: &str, text_bounds: &str| {
-        format!(
-            r#"<node class="android.view.View" package="com.example.app" clickable="true" enabled="true" bounds="{bounds}"><node class="android.widget.TextView" package="com.example.app" text="{text}" enabled="true" bounds="{text_bounds}" /></node>"#
-        )
-    };
-    let first = row("[0,300][1080,500]", "First", "[40,360][400,440]");
-    let last = row("[0,2250][1080,2400]", "Last", "[40,2310][400,2390]");
-    let backend_for = |rows: &str| MockBackend {
-        app_name: "com.example.app".to_string(),
-        screen_elements: lusor_drivers::uiautomator::parse_uiautomator_snapshot(
-            &format!(r#"<hierarchy rotation="0">{rows}</hierarchy>"#),
-            Some(ScreenSize::new(1080, 2400)),
-        )
-        .elements,
-        ..MockBackend::default()
-    };
-    let both_rows = format!("{first}{last}");
-
-    let mut turn1 = InteractEngine::new(backend_for(&both_rows));
-    let session = PersistedSession {
-        key: "android-test".to_string(),
-        platform: TargetPlatform::Android,
-        device: "test".to_string(),
-        endpoint: None,
-        cloud: false,
-        cloud_task_id: None,
-        seq: 1,
-        snapshot: Some(turn1.state().expect("turn1 state")),
-    };
-    let tmp = tempfile::tempdir().expect("tempdir");
-    save_session(tmp.path(), &session).expect("save");
-    let loaded = load_session_optional(tmp.path(), &session.key)
-        .expect("load")
-        .expect("present");
-    let tap_first_row = |rows: &str| {
-        let mut turn2 = InteractEngine::new(backend_for(rows));
-        turn2.restore_persisted(loaded.seq, loaded.snapshot.clone());
-        let result = turn2.tap(&Target::Ref {
-            r#ref: "e0".to_string(),
-            seq: Some(1),
-        });
-        (result, turn2.backend().taps.clone())
-    };
-
-    let (unchanged, taps) = tap_first_row(&both_rows);
-    unchanged.expect("an unchanged screen must keep its refs valid across commands");
-    assert_eq!(taps, vec![Point { x: 540, y: 400 }]);
-
-    let (row_gone, taps) = tap_first_row(&first);
-    row_gone.expect_err("a clickable row that disappeared must still make refs stale");
-    assert_eq!(taps, Vec::new());
-
-    assert_eq!(loaded, session);
-}
-
 #[test]
 fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
     let defaults = GlobalOptions::default();
@@ -1074,6 +1015,65 @@ fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
     // parse error -> -32700
     let bad_json = handle_jsonrpc_line("{not valid json", &defaults, &mock_exec).expect("err");
     assert_eq!(bad_json["error"]["code"], -32700);
+}
+
+/// Jetpack Compose and web rows are clickable `android.view.View` nodes whose text sits in a child.
+/// The last row of an edge-to-edge list has the size and place of a navigation bar.
+#[test]
+fn saved_session_keeps_clickable_edge_row_in_ref_continuity_check() {
+    let row = |bounds: &str, text: &str, text_bounds: &str| {
+        format!(
+            r#"<node class="android.view.View" package="com.example.app" clickable="true" enabled="true" bounds="{bounds}"><node class="android.widget.TextView" package="com.example.app" text="{text}" enabled="true" bounds="{text_bounds}" /></node>"#
+        )
+    };
+    let first = row("[0,300][1080,500]", "First", "[40,360][400,440]");
+    let last = row("[0,2250][1080,2400]", "Last", "[40,2310][400,2390]");
+    let backend_for = |rows: &str| MockBackend {
+        app_name: "com.example.app".to_string(),
+        screen_elements: lusor_drivers::uiautomator::parse_uiautomator_snapshot(
+            &format!(r#"<hierarchy rotation="0">{rows}</hierarchy>"#),
+            Some(ScreenSize::new(1080, 2400)),
+        )
+        .elements,
+        ..MockBackend::default()
+    };
+    let both_rows = format!("{first}{last}");
+
+    let mut turn1 = InteractEngine::new(backend_for(&both_rows));
+    let session = PersistedSession {
+        key: "android-test".to_string(),
+        platform: TargetPlatform::Android,
+        device: "test".to_string(),
+        endpoint: None,
+        cloud: false,
+        cloud_task_id: None,
+        seq: 1,
+        snapshot: Some(turn1.state().expect("turn1 state")),
+    };
+    let tmp = tempfile::tempdir().expect("tempdir");
+    save_session(tmp.path(), &session).expect("save");
+    let loaded = load_session_optional(tmp.path(), &session.key)
+        .expect("load")
+        .expect("present");
+    let tap_first_row = |rows: &str| {
+        let mut turn2 = InteractEngine::new(backend_for(rows));
+        turn2.restore_persisted(loaded.seq, loaded.snapshot.clone());
+        let result = turn2.tap(&Target::Ref {
+            r#ref: "e0".to_string(),
+            seq: Some(1),
+        });
+        (result, turn2.backend().taps.clone())
+    };
+
+    let (unchanged, taps) = tap_first_row(&both_rows);
+    unchanged.expect("an unchanged screen must keep its refs valid across commands");
+    assert_eq!(taps, vec![Point { x: 540, y: 400 }]);
+
+    let (row_gone, taps) = tap_first_row(&first);
+    row_gone.expect_err("a clickable row that disappeared must still make refs stale");
+    assert_eq!(taps, Vec::new());
+
+    assert_eq!(loaded, session);
 }
 
 #[test]
