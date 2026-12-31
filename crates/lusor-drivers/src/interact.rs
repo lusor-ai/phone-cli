@@ -3070,7 +3070,11 @@ mod tests {
         assert_eq!(fresh.elements.len(), 2);
         assert_eq!(fresh.elements[1].r#ref.as_deref(), Some("e1"));
         assert!(stale.reason.contains("snapshot seq 1"), "{}", stale.reason);
-        assert!(stale.reason.contains("element count: 1"), "{}", stale.reason);
+        assert!(
+            stale.reason.contains("element count: 1"),
+            "{}",
+            stale.reason
+        );
         assert!(stale.reason.contains("current seq: 2"), "{}", stale.reason);
         assert!(engine
             .backend()
