@@ -197,8 +197,8 @@ function findLocalBinary(binName) {
   const pkgDir = path.resolve(__dirname, "..");
   const candidates = [
     path.join(pkgDir, "bin", binName),
-    path.resolve(pkgDir, "..", "..", "crates", "target", "release", binName),
-    path.resolve(pkgDir, "..", "..", "crates", "target", "debug", binName),
+    path.resolve(pkgDir, "crates", "target", "release", binName),
+    path.resolve(pkgDir, "crates", "target", "debug", binName),
   ];
 
   for (const candidate of candidates) {
