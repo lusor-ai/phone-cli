@@ -80,7 +80,7 @@ fn daemon_start_closes_piped_stdio_without_waiting_for_idle_timeout() {
     let stdout_rx = read_to_end_async(stdout);
     let stderr_rx = read_to_end_async(stderr);
 
-    let start_deadline = Instant::now() + Duration::from_secs(15);
+    let start_deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -89,7 +89,7 @@ fn daemon_start_closes_piped_stdio_without_waiting_for_idle_timeout() {
             }
             Ok(None) => {
                 let _ = child.kill();
-                panic!("phone daemon start did not exit within 15 seconds");
+                panic!("phone daemon start did not exit within 30 seconds");
             }
             Err(err) => panic!("failed to wait for phone daemon start: {err}"),
         }

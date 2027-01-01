@@ -85,7 +85,11 @@ const MAX_CONCURRENT_CLIENTS: usize = 16;
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIENT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(not(windows))]
 const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
+/// Windows daemon bind also runs owner ACL checks through PowerShell and icacls.
+#[cfg(windows)]
+const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -3559,9 +3563,8 @@ fn spawn_detached_daemon_process(
     // Rust 1.94 Command always sets CreateProcess bInheritHandles=TRUE, so a
     // direct spawn would keep the caller's stdout/stderr pipes open until the
     // daemon idle timeout. Start-Process uses ShellExecuteEx and does not
-    // inherit those handles. CREATE_NO_WINDOW is omitted: it is ignored when
-    // combined with DETACHED_PROCESS. CREATE_BREAKAWAY_FROM_JOB is omitted
-    // because it fails when the job object disallows breakaway.
+    // inherit those handles. CREATE_BREAKAWAY_FROM_JOB is omitted because it
+    // fails when the job object disallows breakaway.
     #[cfg(windows)]
     {
         spawn_windows_detached_daemon(&exe, sock_path, idle_secs, direct_adb, embedded_usbmuxd)?;
@@ -3623,30 +3626,22 @@ fn spawn_windows_detached_daemon(
 ) -> Result<(), CliError> {
     use std::os::windows::process::CommandExt;
 
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    // CREATE_NO_WINDOW keeps the short-lived PowerShell launcher off the caller
+    // console. DETACHED_PROCESS is not used here: Windows PowerShell can fail
+    // to run Start-Process when it has no console, and that failure was easy
+    // to miss when launcher stderr was discarded.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     // Start-Process launches the daemon through ShellExecuteEx, which does not
     // copy the caller pipe handles into the long-lived server process.
-    // Pass each argument separately and quote values with spaces so the socket
-    // path survives Start-Process joining.
-    let ps_cmd = r#"
-$daemonArgs = New-Object System.Collections.Generic.List[string]
-if ($env:PHONE_CLI_SPAWN_DIRECT_ADB -eq '1') { [void]$daemonArgs.Add('--direct-adb') }
-if ($env:PHONE_CLI_SPAWN_EMBEDDED_USBMUXD -eq '1') { [void]$daemonArgs.Add('--embedded-usbmuxd') }
-[void]$daemonArgs.Add('daemon')
-[void]$daemonArgs.Add('__serve')
-[void]$daemonArgs.Add('--daemon-sock')
-[void]$daemonArgs.Add($env:PHONE_CLI_SPAWN_SOCK)
-[void]$daemonArgs.Add('--idle-secs')
-[void]$daemonArgs.Add($env:PHONE_CLI_SPAWN_IDLE)
-$quoted = foreach ($item in $daemonArgs) {
-  if ($item -match '[\s"]') { '"' + $item.Replace('"','\"') + '"' } else { $item }
-}
-Start-Process -FilePath $env:PHONE_CLI_SPAWN_EXE -ArgumentList $quoted -WindowStyle Hidden
-"#;
+    let args =
+        windows_daemon_serve_argument_line(sock_path, idle_secs, direct_adb, embedded_usbmuxd);
+    let ps_cmd = "\
+$ErrorActionPreference = 'Stop'; \
+Start-Process -FilePath $env:PHONE_CLI_SPAWN_EXE -ArgumentList $env:PHONE_CLI_SPAWN_ARGS -WindowStyle Hidden";
 
-    let status = Command::new(windows_powershell_path())
+    let output = Command::new(windows_powershell_path())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -3656,34 +3651,78 @@ Start-Process -FilePath $env:PHONE_CLI_SPAWN_EXE -ArgumentList $quoted -WindowSt
             ps_cmd,
         ])
         .env("PHONE_CLI_SPAWN_EXE", exe)
-        .env("PHONE_CLI_SPAWN_SOCK", sock_path)
-        .env("PHONE_CLI_SPAWN_IDLE", idle_secs.to_string())
-        .env(
-            "PHONE_CLI_SPAWN_DIRECT_ADB",
-            if direct_adb { "1" } else { "0" },
-        )
-        .env(
-            "PHONE_CLI_SPAWN_EMBEDDED_USBMUXD",
-            if embedded_usbmuxd { "1" } else { "0" },
-        )
+        .env("PHONE_CLI_SPAWN_ARGS", args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .status()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .output()
         .map_err(|err| {
             CliError::runtime(
                 "daemon_start_failed",
                 format!("failed to spawn background daemon: {err}"),
             )
         })?;
-    if !status.success() {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
         return Err(CliError::runtime(
             "daemon_start_failed",
-            format!("failed to spawn background daemon: launcher exited with status {status}"),
+            format!(
+                "failed to spawn background daemon: launcher exited with status {}: {}{}",
+                output.status,
+                stderr.trim(),
+                stdout.trim()
+            ),
         ));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn windows_daemon_serve_argument_line(
+    sock_path: &Path,
+    idle_secs: u64,
+    direct_adb: bool,
+    embedded_usbmuxd: bool,
+) -> String {
+    let mut args = Vec::new();
+    if direct_adb {
+        args.push("--direct-adb".to_string());
+    }
+    if embedded_usbmuxd {
+        args.push("--embedded-usbmuxd".to_string());
+    }
+    args.push("daemon".to_string());
+    args.push("__serve".to_string());
+    args.push("--daemon-sock".to_string());
+    args.push(sock_path.to_string_lossy().into_owned());
+    args.push("--idle-secs".to_string());
+    args.push(idle_secs.to_string());
+    args.iter()
+        .map(|arg| quote_windows_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(windows)]
+fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .bytes()
+            .any(|b| matches!(b, b' ' | b'\t' | b'"' | b'\n' | b'\r'))
+    {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    for ch in arg.chars() {
+        if ch == '"' {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
 }
 
 fn wait_for_daemon_listen(
