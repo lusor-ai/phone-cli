@@ -37,6 +37,9 @@ pub const ANDROID_DISPLAY_SIZE_COMMAND: &str =
 /// Fixed `adb shell` command that reads where the on-screen keyboard is on each Android display.
 pub const ANDROID_SOFT_KEYBOARD_COMMAND: &str =
     "dumpsys window displays | grep -E 'mDisplayId=|InsetsSource .*type=(ime|ITYPE_IME) '";
+/// Fixed `adb shell` command that reads the text field currently connected to the keyboard.
+pub const ANDROID_TEXT_INPUT_COMMAND: &str =
+    "dumpsys input_method | grep -E 'mServedInputConnection(Wrapper)?=|mInputShown='";
 /// Android system packages that host runtime permission prompts.
 pub const ANDROID_PERMISSION_PROMPT_PACKAGES: &[&str] = &[
     "com.google.android.permissioncontroller",
@@ -1258,6 +1261,30 @@ pub fn parse_current_display_size(stdout: &str) -> Option<ScreenSize> {
     None
 }
 
+/// Parses whether a text field is connected to the keyboard from [`ANDROID_TEXT_INPUT_COMMAND`]
+/// output.
+///
+/// Android releases that do not print the connection still print whether the keyboard is shown.
+/// Returns `None` when the output has neither.
+#[must_use]
+pub fn parse_text_input_connected(stdout: &str) -> Option<bool> {
+    let mut reported = false;
+    for line in stdout.lines().map(str::trim) {
+        let connected = if let Some((_, shown)) = line.split_once("mInputShown=") {
+            shown.starts_with("true")
+        } else if let Some(rest) = line.strip_prefix("mServedInputConnection") {
+            !rest.ends_with("=null")
+        } else {
+            continue;
+        };
+        if connected {
+            return Some(true);
+        }
+        reported = true;
+    }
+    reported.then_some(false)
+}
+
 /// Parses the default display's visible on-screen keyboard from [`ANDROID_SOFT_KEYBOARD_COMMAND`]
 /// output.
 ///
@@ -2334,6 +2361,23 @@ impl AdbClient {
             self.timeout.min(DISPLAY_SIZE_TIMEOUT),
         )?;
         Ok(parse_soft_keyboard_frame(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
+    }
+
+    /// Reads whether a text field is connected to the keyboard, or `None` when the device does not
+    /// report it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the shell command cannot run.
+    pub fn text_input_connected(&self) -> Result<Option<bool>, AdbError> {
+        let out = self.run_raw_with_timeout(
+            &["shell", ANDROID_TEXT_INPUT_COMMAND],
+            "shell dumpsys input_method",
+            self.timeout.min(DISPLAY_SIZE_TIMEOUT),
+        )?;
+        Ok(parse_text_input_connected(&String::from_utf8_lossy(
             &out.stdout,
         )))
     }
@@ -3519,6 +3563,24 @@ fn single_quote_sh(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_whether_a_text_field_is_connected_to_the_keyboard() {
+        let connected = "      mInputShown=false\n  mServedInputConnection=RemoteInputConnectionImpl{connection=gko@191c37c mDeactivateRequested=false}\n";
+        assert_eq!(parse_text_input_connected(connected), Some(true));
+        assert_eq!(
+            parse_text_input_connected("  mInputShown=true\n"),
+            Some(true)
+        );
+        for closed in [
+            "  mInputShown=false\n",
+            "  mInputShown=false\n  mServedInputConnection=null\n",
+            "  mInputShown=false\n  mServedInputConnectionWrapper=null\n",
+        ] {
+            assert_eq!(parse_text_input_connected(closed), Some(false), "{closed}");
+        }
+        assert_eq!(parse_text_input_connected(""), None);
+    }
 
     #[test]
     fn parses_adb_devices_all_states_and_transports() {

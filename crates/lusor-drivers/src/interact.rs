@@ -168,6 +168,11 @@ pub fn is_picker_wheel(class_name: &str) -> bool {
 
 const OCCLUSION_CONTAINMENT_TOLERANCE_PX: i64 = 1;
 
+/// Longest wait for a tapped search bar to open and connect its real text field.
+const TEXT_INPUT_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Pause between checks while waiting for a text field to connect.
+const TEXT_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 #[derive(Clone, Copy)]
 struct ElementRect {
     x1: i64,
@@ -213,6 +218,26 @@ impl ElementRect {
             && self.x2 <= outer.x2 + tolerance
             && self.y2 <= outer.y2 + tolerance
     }
+}
+
+/// Returns `true` when `class` names a native text field.
+fn is_editable_class(class: &str) -> bool {
+    [
+        "EditText",
+        "TextField",
+        "SearchField",
+        "AutoCompleteTextView",
+        "TextInput",
+    ]
+    .iter()
+    .any(|name| class.contains(name))
+}
+
+/// Returns `true` when `inner` has an area and lies fully within `outer`.
+fn frame_contains(outer: Frame, inner: Frame) -> bool {
+    let [ox, oy, ow, oh] = outer.map(i64::from);
+    let [ix, iy, iw, ih] = inner.map(i64::from);
+    iw > 0 && ih > 0 && ix >= ox && iy >= oy && ix + iw <= ox + ow && iy + ih <= oy + oh
 }
 
 fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
@@ -1118,6 +1143,13 @@ pub trait InteractBackend {
     /// Used to keep scrolls off the keys. Returns `None` when the keyboard is closed or the driver
     /// cannot tell.
     fn soft_keyboard_frame(&mut self) -> Option<Frame> {
+        None
+    }
+
+    /// Reports whether a text field is connected to the keyboard and can receive typed text.
+    ///
+    /// Returns `None` when the driver cannot tell, in which case typing starts right away.
+    fn text_input_connected(&mut self) -> Option<bool> {
         None
     }
 
@@ -2465,6 +2497,34 @@ impl<B: InteractBackend> InteractEngine<B> {
         })
     }
 
+    /// Returns `true` when tapping `resolved` may open a separate text field instead of focusing
+    /// the element itself, as the search bar on a map or store home screen does.
+    ///
+    /// The class alone is not enough: Google Maps reports its search bar as an `EditText`. A real
+    /// `EditText` is a leaf view, so one that contains other elements is a container.
+    fn may_open_another_field(&self, resolved: &ResolvedTarget) -> bool {
+        let (Some(el), Some(snapshot)) = (&resolved.element, &self.active_snapshot) else {
+            return false;
+        };
+        if el.focused == Some(true) {
+            return false;
+        }
+        !is_editable_class(&el.class)
+            || snapshot
+                .elements
+                .iter()
+                .any(|other| other.frame != el.frame && frame_contains(el.frame, other.frame))
+    }
+
+    /// Waits until a text field is connected to the keyboard, for at most
+    /// [`TEXT_INPUT_CONNECT_TIMEOUT`]. Returns at once when the driver cannot tell.
+    fn wait_for_text_input(&mut self) {
+        let deadline = Instant::now() + TEXT_INPUT_CONNECT_TIMEOUT;
+        while self.backend.text_input_connected() == Some(false) && Instant::now() < deadline {
+            thread::sleep(TEXT_INPUT_POLL_INTERVAL);
+        }
+    }
+
     /// Fills `target` with `text`.
     ///
     /// Validates `text` (non-empty, no NUL bytes, within [`MAX_TEXT_CHARS`]) before resolving
@@ -2484,6 +2544,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         validate_engine_text(text, "fill")?;
         let resolved = self.resolve_target(target)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
+        let opens_field = self.may_open_another_field(&resolved);
         self.invalidate();
 
         // INVARIANT: only iOS PickerWheel targets bypass tap and call set_value.
@@ -2506,6 +2567,9 @@ impl<B: InteractBackend> InteractEngine<B> {
                 .tap(resolved.point)
                 .map_err(InteractError::Driver)?;
         }
+        if opens_field {
+            self.wait_for_text_input();
+        }
         self.backend
             .type_text(text, clear)
             .map_err(InteractError::Driver)?;
@@ -2527,6 +2591,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         let mut resolved = self.resolve_target(target)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
+        let opens_field = self.may_open_another_field(&resolved);
         self.invalidate();
 
         // INVARIANT: only iOS PickerWheel targets bypass tap and call set_value.
@@ -2550,6 +2615,9 @@ impl<B: InteractBackend> InteractEngine<B> {
             .tap_humanized(resolved.point, frame, screen)
             .map_err(InteractError::Driver)?;
         resolved.point = tap_outcome.point;
+        if opens_field {
+            self.wait_for_text_input();
+        }
         self.backend
             .type_text_humanized(text, clear)
             .map_err(InteractError::Driver)?;
@@ -2735,6 +2803,8 @@ impl<B: InteractBackend> InteractEngine<B> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use super::*;
     use crate::uiautomator::{parse_uiautomator_snapshot, parse_uiautomator_xml};
 
@@ -2758,6 +2828,9 @@ mod tests {
         screen: RawScreen,
         calls: Vec<Call>,
         untargeted_type_error: Option<String>,
+        /// Answers for `text_input_connected`, in order; `None` once used up.
+        input_connected: VecDeque<bool>,
+        input_checks: usize,
     }
 
     impl MockBackend {
@@ -2772,6 +2845,8 @@ mod tests {
                 },
                 calls: Vec::new(),
                 untargeted_type_error: None,
+                input_connected: VecDeque::new(),
+                input_checks: 0,
             }
         }
     }
@@ -2789,6 +2864,11 @@ mod tests {
         fn tap(&mut self, point: Point) -> Result<(), String> {
             self.calls.push(Call::Tap(point));
             Ok(())
+        }
+
+        fn text_input_connected(&mut self) -> Option<bool> {
+            self.input_checks += 1;
+            self.input_connected.pop_front()
         }
 
         fn check_untargeted_type(&mut self) -> Result<(), String> {
@@ -3235,6 +3315,109 @@ mod tests {
             .expect_err("slider selector must be unsupported");
         assert!(matches!(sel_err, InteractError::Unsupported(_)));
         assert_eq!(engine.backend().calls, vec![Call::ReadScreen]);
+    }
+
+    /// Fills `e0` and returns how often the engine asked whether a field was connected.
+    fn input_checks_during_fill(
+        elements: Vec<InteractElement>,
+        connected: &[bool],
+        humanize: bool,
+    ) -> usize {
+        let mut backend = MockBackend::new(Platform::Android, elements);
+        backend.input_connected = connected.iter().copied().collect();
+        let mut engine = InteractEngine::new(backend);
+        engine.state().expect("state");
+        let target = Target::Ref {
+            r#ref: "e0".to_string(),
+            seq: Some(1),
+        };
+        if humanize {
+            engine.fill_humanized(&target, "Ferry Building", false)
+        } else {
+            engine.fill(&target, "Ferry Building", false)
+        }
+        .expect("fill");
+        engine.backend().input_checks
+    }
+
+    #[test]
+    fn fill_waits_for_the_field_behind_a_search_bar_that_reports_edit_text() {
+        // Google Maps home screen: an `EditText` node that wraps a `TextView`.
+        let bar = sample_el(
+            "",
+            Some("Search here"),
+            None,
+            "android.widget.EditText",
+            [36, 183, 975, 144],
+        );
+        let label = sample_el(
+            "Search here",
+            None,
+            None,
+            "android.widget.TextView",
+            [186, 211, 822, 87],
+        );
+        for humanize in [false, true] {
+            assert_eq!(
+                input_checks_during_fill(
+                    vec![bar.clone(), label.clone()],
+                    &[false, false, true],
+                    humanize
+                ),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn fill_waits_when_the_target_is_not_a_text_field() {
+        let stub = sample_el(
+            "Search apps",
+            None,
+            None,
+            "android.view.View",
+            [40, 100, 900, 120],
+        );
+        assert_eq!(
+            input_checks_during_fill(vec![stub], &[false, true], false),
+            2
+        );
+    }
+
+    #[test]
+    fn fill_adds_no_checks_for_a_plain_or_focused_text_field() {
+        let plain = sample_el(
+            "Email",
+            None,
+            None,
+            "android.widget.EditText",
+            [10, 20, 300, 60],
+        );
+        let below = sample_el(
+            "Next",
+            None,
+            None,
+            "android.widget.Button",
+            [10, 90, 300, 60],
+        );
+        assert_eq!(
+            input_checks_during_fill(vec![plain.clone(), below], &[false], false),
+            0
+        );
+
+        let mut focused = plain;
+        focused.focused = Some(true);
+        let icon = sample_el(
+            "Clear",
+            None,
+            None,
+            "android.widget.ImageView",
+            [260, 30, 40, 40],
+        );
+        assert_eq!(
+            input_checks_during_fill(vec![focused, icon], &[false], false),
+            0
+        );
     }
 
     #[test]

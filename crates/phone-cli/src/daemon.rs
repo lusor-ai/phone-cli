@@ -217,6 +217,10 @@ impl InteractBackend for BoxedWarmBackend {
         self.inner.soft_keyboard_frame()
     }
 
+    fn text_input_connected(&mut self) -> Option<bool> {
+        self.inner.text_input_connected()
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.inner.tap(point)
     }

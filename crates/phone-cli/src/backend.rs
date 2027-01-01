@@ -947,6 +947,17 @@ impl InteractBackend for LocalAdbBackend {
         }
     }
 
+    fn text_input_connected(&mut self) -> Option<bool> {
+        match &self.transport {
+            AdbTransportMode::System(client) => client.text_input_connected().ok()?,
+            AdbTransportMode::Direct { .. } => self
+                .ensure_direct_session()
+                .ok()?
+                .text_input_connected()
+                .ok()?,
+        }
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         if point.x >= 0 && point.y >= 0 {
             if let Some(dex) = self.ensure_dex() {
@@ -4901,6 +4912,11 @@ impl InteractBackend for LocalEngineBackend {
         self.inner.soft_keyboard_frame()
     }
 
+    fn text_input_connected(&mut self) -> Option<bool> {
+        self.check_active_lease().ok()?;
+        self.inner.text_input_connected()
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.check_active_lease()?;
         self.inner.tap(point)
@@ -5236,6 +5252,16 @@ impl InteractBackend for BoxedLocalBackend {
             Self::Vphone(b) => b.soft_keyboard_frame(),
             Self::X86sim(b) => b.soft_keyboard_frame(),
             Self::MacOs(b) => b.soft_keyboard_frame(),
+        }
+    }
+
+    fn text_input_connected(&mut self) -> Option<bool> {
+        match self {
+            Self::Android(b) => b.text_input_connected(),
+            Self::Ios(b) => b.text_input_connected(),
+            Self::Vphone(b) => b.text_input_connected(),
+            Self::X86sim(b) => b.text_input_connected(),
+            Self::MacOs(b) => b.text_input_connected(),
         }
     }
 

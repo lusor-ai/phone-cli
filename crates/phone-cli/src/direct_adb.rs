@@ -32,10 +32,10 @@ use lusor_drivers::adb::{
     classify_android_form_factor, clipboard_unsupported_reason, encode_adb_text_args,
     is_android_permission_prompt, media_session_dispatch_failed, parse_current_display_size,
     parse_foreground_activity, parse_foreground_package, parse_pm_path_installed,
-    parse_pm_uninstall_succeeded, parse_soft_keyboard_frame, validate_android_text,
-    validate_open_url, validate_package_name, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
-    FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
-    ANDROID_SOFT_KEYBOARD_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
+    parse_pm_uninstall_succeeded, parse_soft_keyboard_frame, parse_text_input_connected,
+    validate_android_text, validate_open_url, validate_package_name, AdbConnection, AdbDevice,
+    AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
+    ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
 };
 use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -4072,6 +4072,17 @@ impl DirectAdbSession {
     pub fn soft_keyboard_frame(&mut self) -> Result<Option<Frame>, DirectAdbError> {
         let out = self.shell(ANDROID_SOFT_KEYBOARD_COMMAND)?;
         Ok(parse_soft_keyboard_frame(&out))
+    }
+
+    /// Reads whether a text field is connected to the keyboard, or `None` when the device does not
+    /// report it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] on stream failure.
+    pub fn text_input_connected(&mut self) -> Result<Option<bool>, DirectAdbError> {
+        let out = self.shell(ANDROID_TEXT_INPUT_COMMAND)?;
+        Ok(parse_text_input_connected(&out))
     }
 
     /// Probes Android device form factor and OS variant over shell.
