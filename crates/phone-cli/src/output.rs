@@ -2160,15 +2160,16 @@ mod tests {
             .any(|e| e["ref"] == "e5" && e["text"] == "India (IN)"));
     }
 
-    #[test]
-    fn interactive_snapshot_filters_material3_nav_wrappers_and_recovers_active_tab_label() {
-        let mk = |r: &str,
-                  class: &str,
-                  text: Option<&str>,
-                  desc: Option<&str>,
-                  id: Option<&str>,
-                  frame: [i32; 4],
-                  selected: Option<bool>| InteractElement {
+    fn make_drive_el(
+        r: &str,
+        class: &str,
+        text: Option<&str>,
+        desc: Option<&str>,
+        id: Option<&str>,
+        frame: [i32; 4],
+        selected: bool,
+    ) -> InteractElement {
+        InteractElement {
             r#ref: Some(r.to_string()),
             class: class.to_string(),
             text: text.map(str::to_string),
@@ -2179,97 +2180,127 @@ mod tests {
             clickable: false,
             checked: None,
             disabled: None,
-            selected,
+            selected: selected.then_some(true),
             focused: None,
             range: None,
-        };
-        let screen = SnapshotScreen {
+        }
+    }
+
+    const DRIVE_NAV_WRAPPERS: &[(&str, &str, &str, [i32; 4])] = &[
+        (
+            "e45",
+            "android.widget.LinearLayout",
+            "navigation_bar_item_content_container",
+            [56, 2102, 158, 163],
+        ),
+        (
+            "e46",
+            "android.widget.FrameLayout",
+            "navigation_bar_item_icon_container",
+            [56, 2102, 158, 90],
+        ),
+        (
+            "e47",
+            "android.view.View",
+            "navigation_bar_item_active_indicator_view",
+            [56, 2102, 158, 90],
+        ),
+        (
+            "e48",
+            "android.widget.LinearLayout",
+            "navigation_bar_item_inner_content_container",
+            [101, 2113, 68, 68],
+        ),
+        (
+            "e49",
+            "android.widget.ImageView",
+            "navigation_bar_item_icon_view",
+            [101, 2113, 68, 68],
+        ),
+        (
+            "e50",
+            "android.view.ViewGroup",
+            "navigation_bar_item_labels_group",
+            [87, 2203, 95, 62],
+        ),
+    ];
+
+    fn material3_drive_fixture() -> SnapshotScreen {
+        let p = "com.google.android.apps.docs:id/";
+        let mut elements = vec![
+            make_drive_el(
+                "e24",
+                "android.view.View",
+                None,
+                None,
+                None,
+                [0, 258, 540, 135],
+                true,
+            ),
+            make_drive_el(
+                "e25",
+                "android.widget.TextView",
+                Some("Suggested"),
+                None,
+                None,
+                [172, 295, 197, 61],
+                false,
+            ),
+            make_drive_el(
+                "e27",
+                "android.view.View",
+                None,
+                Some("Activity"),
+                None,
+                [540, 258, 540, 135],
+                false,
+            ),
+            make_drive_el(
+                "e44",
+                "android.widget.FrameLayout",
+                None,
+                Some("Home"),
+                Some(&format!("{p}menu_navigation_home")),
+                [0, 2085, 270, 180],
+                true,
+            ),
+        ];
+        for &(r, class, id_suffix, frame) in DRIVE_NAV_WRAPPERS {
+            elements.push(make_drive_el(
+                r,
+                class,
+                None,
+                None,
+                Some(&format!("{p}{id_suffix}")),
+                frame,
+                true,
+            ));
+        }
+        let home_id = format!("{p}navigation_bar_item_large_label_view");
+        elements.push(make_drive_el(
+            "e51",
+            "android.widget.TextView",
+            Some("Home"),
+            None,
+            Some(&home_id),
+            [87, 2203, 95, 45],
+            true,
+        ));
+        SnapshotScreen {
             seq: 1,
             size: Some(ScreenSize {
                 width: 1080,
                 height: 2400,
             }),
             app: Some("com.google.android.apps.docs".to_string()),
-            elements: vec![
-                mk("e24", "android.view.View", None, None, None, [0, 258, 540, 135], Some(true)),
-                mk("e25", "android.widget.TextView", Some("Suggested"), None, None, [172, 295, 197, 61], None),
-                mk("e27", "android.view.View", None, Some("Activity"), None, [540, 258, 540, 135], None),
-                mk(
-                    "e44",
-                    "android.widget.FrameLayout",
-                    None,
-                    Some("Home"),
-                    Some("com.google.android.apps.docs:id/menu_navigation_home"),
-                    [0, 2085, 270, 180],
-                    Some(true),
-                ),
-                mk(
-                    "e45",
-                    "android.widget.LinearLayout",
-                    None,
-                    None,
-                    Some("com.google.android.apps.docs:id/navigation_bar_item_content_container"),
-                    [56, 2102, 158, 163],
-                    Some(true),
-                ),
-                mk(
-                    "e46",
-                    "android.widget.FrameLayout",
-                    None,
-                    None,
-                    Some("com.google.android.apps.docs:id/navigation_bar_item_icon_container"),
-                    [56, 2102, 158, 90],
-                    Some(true),
-                ),
-                mk(
-                    "e47",
-                    "android.view.View",
-                    None,
-                    None,
-                    Some("com.google.android.apps.docs:id/navigation_bar_item_active_indicator_view"),
-                    [56, 2102, 158, 90],
-                    Some(true),
-                ),
-                mk(
-                    "e48",
-                    "android.widget.LinearLayout",
-                    None,
-                    None,
-                    Some("com.google.android.apps.docs:id/navigation_bar_item_inner_content_container"),
-                    [101, 2113, 68, 68],
-                    Some(true),
-                ),
-                mk(
-                    "e49",
-                    "android.widget.ImageView",
-                    None,
-                    None,
-                    Some("com.google.android.apps.docs:id/navigation_bar_item_icon_view"),
-                    [101, 2113, 68, 68],
-                    Some(true),
-                ),
-                mk(
-                    "e50",
-                    "android.view.ViewGroup",
-                    None,
-                    None,
-                    Some("com.google.android.apps.docs:id/navigation_bar_item_labels_group"),
-                    [87, 2203, 95, 62],
-                    Some(true),
-                ),
-                mk(
-                    "e51",
-                    "android.widget.TextView",
-                    Some("Home"),
-                    None,
-                    Some("com.google.android.apps.docs:id/navigation_bar_item_large_label_view"),
-                    [87, 2203, 95, 45],
-                    Some(true),
-                ),
-            ],
+            elements,
             formatted: None,
-        };
+        }
+    }
 
+    #[test]
+    fn interactive_snapshot_filters_material3_nav_wrappers_and_recovers_active_tab_label() {
+        let screen = material3_drive_fixture();
         let compact = format_snapshot_compact(&screen, true);
         assert!(
             compact.contains("[e24] view \"Suggested\" selected"),
@@ -2298,7 +2329,6 @@ mod tests {
                 "unexpected wrapper {wrapper}: {compact}"
             );
         }
-
         let json_val = snapshot_to_json(&screen, true);
         let elems = json_val["elements"].as_array().expect("elements array");
         assert!(elems
