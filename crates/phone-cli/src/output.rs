@@ -511,7 +511,7 @@ pub(crate) fn display_elements(
     let mut lines = screen
         .formatted
         .as_deref()
-        .filter(|_| interactive)
+        .filter(|_| interactive && parse_formatted_interactivity(screen).is_some())
         .unwrap_or_default()
         .lines()
         .peekable();
@@ -546,7 +546,7 @@ pub(crate) fn display_elements(
                     }
                 }
             }
-            if !is_material3_nav_wrapper(element) {
+            if interactive && !is_material3_nav_wrapper(element) {
                 if let Some(tab_label) = recover_selected_tab_label(&screen.elements, idx) {
                     let mut display = element.clone();
                     display.text = Some(tab_label.to_string());
@@ -783,9 +783,7 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
     let occluders = snapshot_occluders(screen);
 
     let mut shown = 0usize;
-    for (idx, element) in
-        display_elements(screen, interactive_only && native_flags.is_some()).enumerate()
-    {
+    for (idx, element) in display_elements(screen, interactive_only).enumerate() {
         let el = element.as_ref();
         if interactive_only && !is_snapshot_element_interactive(el, idx, native_flags.as_deref()) {
             continue;
@@ -871,9 +869,7 @@ pub fn format_snapshot_markdown(screen: &SnapshotScreen, interactive_only: bool)
     let mut shown = 0usize;
     let mut last_static_key: Option<String> = None;
 
-    for (idx, element) in
-        display_elements(screen, interactive_only && native_flags.is_some()).enumerate()
-    {
+    for (idx, element) in display_elements(screen, interactive_only).enumerate() {
         let el = element.as_ref();
         let interactive = is_snapshot_element_interactive(el, idx, native_flags.as_deref());
         if interactive_only && !interactive {
@@ -1046,7 +1042,7 @@ pub fn snapshot_to_json(screen: &SnapshotScreen, interactive_only: bool) -> Valu
         .then(|| parse_formatted_interactivity(screen))
         .flatten();
     let occluders = snapshot_occluders(screen);
-    let elements: Vec<Value> = display_elements(screen, interactive_only && native_flags.is_some())
+    let elements: Vec<Value> = display_elements(screen, interactive_only)
         .enumerate()
         .filter(|(idx, el)| {
             !interactive_only || is_snapshot_element_interactive(el, *idx, native_flags.as_deref())
