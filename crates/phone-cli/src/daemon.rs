@@ -85,7 +85,11 @@ const MAX_CONCURRENT_CLIENTS: usize = 16;
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIENT_RPC_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(not(windows))]
 const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
+/// Windows daemon bind also runs owner ACL checks through PowerShell and icacls.
+#[cfg(windows)]
+const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
 const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -3554,33 +3558,177 @@ fn spawn_detached_daemon_process(
             format!("failed to resolve current executable path: {err}"),
         )
     })?;
-    let mut cmd = Command::new(exe);
+
+    // Windows: detach from the caller console and do not inherit pipe handles.
+    // Rust 1.94 Command always sets CreateProcess bInheritHandles=TRUE, so a
+    // direct spawn would keep the caller's stdout/stderr pipes open until the
+    // daemon idle timeout. Start-Process uses ShellExecuteEx and does not
+    // inherit those handles. CREATE_BREAKAWAY_FROM_JOB is omitted because it
+    // fails when the job object disallows breakaway.
+    #[cfg(windows)]
+    {
+        spawn_windows_detached_daemon(&exe, sock_path, idle_secs, direct_adb, embedded_usbmuxd)?;
+        wait_for_daemon_listen(sock_path, None)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new(exe);
+        if direct_adb {
+            cmd.arg("--direct-adb");
+        }
+        if embedded_usbmuxd {
+            cmd.arg("--embedded-usbmuxd");
+        }
+        cmd.args(["daemon", "__serve"])
+            .args(["--daemon-sock", &sock_path.to_string_lossy()])
+            .args(["--idle-secs", &idle_secs.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+
+        let mut child = cmd.spawn().map_err(|err| {
+            CliError::runtime(
+                "daemon_start_failed",
+                format!("failed to spawn background daemon: {err}"),
+            )
+        })?;
+        wait_for_daemon_listen(sock_path, Some(&mut child))
+    }
+}
+
+#[cfg(windows)]
+fn windows_powershell_path() -> PathBuf {
+    let system_root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+/// Starts `phone daemon __serve` on Windows without inheriting the caller console or pipes.
+#[cfg(windows)]
+fn spawn_windows_detached_daemon(
+    exe: &Path,
+    sock_path: &Path,
+    idle_secs: u64,
+    direct_adb: bool,
+    embedded_usbmuxd: bool,
+) -> Result<(), CliError> {
+    use std::os::windows::process::CommandExt;
+
+    // CREATE_NO_WINDOW keeps the short-lived PowerShell launcher off the caller
+    // console. DETACHED_PROCESS is not used here: Windows PowerShell can fail
+    // to run Start-Process when it has no console, and that failure was easy
+    // to miss when launcher stderr was discarded.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    // Start-Process launches the daemon through ShellExecuteEx, which does not
+    // copy the caller pipe handles into the long-lived server process.
+    let args =
+        windows_daemon_serve_argument_line(sock_path, idle_secs, direct_adb, embedded_usbmuxd);
+    let ps_cmd = "\
+$ErrorActionPreference = 'Stop'; \
+Start-Process -FilePath $env:PHONE_CLI_SPAWN_EXE -ArgumentList $env:PHONE_CLI_SPAWN_ARGS -WindowStyle Hidden";
+
+    let output = Command::new(windows_powershell_path())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            ps_cmd,
+        ])
+        .env("PHONE_CLI_SPAWN_EXE", exe)
+        .env("PHONE_CLI_SPAWN_ARGS", args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .output()
+        .map_err(|err| {
+            CliError::runtime(
+                "daemon_start_failed",
+                format!("failed to spawn background daemon: {err}"),
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(CliError::runtime(
+            "daemon_start_failed",
+            format!(
+                "failed to spawn background daemon: launcher exited with status {}: {}{}",
+                output.status,
+                stderr.trim(),
+                stdout.trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_daemon_serve_argument_line(
+    sock_path: &Path,
+    idle_secs: u64,
+    direct_adb: bool,
+    embedded_usbmuxd: bool,
+) -> String {
+    let mut args = Vec::new();
     if direct_adb {
-        cmd.arg("--direct-adb");
+        args.push("--direct-adb".to_string());
     }
     if embedded_usbmuxd {
-        cmd.arg("--embedded-usbmuxd");
+        args.push("--embedded-usbmuxd".to_string());
     }
-    cmd.args(["daemon", "__serve"])
-        .args(["--daemon-sock", &sock_path.to_string_lossy()])
-        .args(["--idle-secs", &idle_secs.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    args.push("daemon".to_string());
+    args.push("__serve".to_string());
+    args.push("--daemon-sock".to_string());
+    args.push(sock_path.to_string_lossy().into_owned());
+    args.push("--idle-secs".to_string());
+    args.push(idle_secs.to_string());
+    args.iter()
+        .map(|arg| quote_windows_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
-    #[cfg(unix)]
+#[cfg(windows)]
+fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .bytes()
+            .any(|b| matches!(b, b' ' | b'\t' | b'"' | b'\n' | b'\r'))
     {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+        return arg.to_string();
     }
+    let mut out = String::from("\"");
+    for ch in arg.chars() {
+        if ch == '"' {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
 
-    let mut child = cmd.spawn().map_err(|err| {
-        CliError::runtime(
-            "daemon_start_failed",
-            format!("failed to spawn background daemon: {err}"),
-        )
-    })?;
-
+fn wait_for_daemon_listen(
+    sock_path: &Path,
+    mut child: Option<&mut std::process::Child>,
+) -> Result<(), CliError> {
     let deadline = Instant::now() + STARTUP_WAIT_TIMEOUT;
     while Instant::now() < deadline {
         if let Some(status) = probe_daemon_status(sock_path) {
@@ -3588,14 +3736,16 @@ fn spawn_detached_daemon_process(
                 return Ok(());
             }
         }
-        if let Ok(Some(exit)) = child.try_wait() {
-            if probe_daemon_status(sock_path).is_some() {
-                return Ok(());
+        if let Some(child) = child.as_mut() {
+            if let Ok(Some(exit)) = child.try_wait() {
+                if probe_daemon_status(sock_path).is_some() {
+                    return Ok(());
+                }
+                return Err(CliError::runtime(
+                    "daemon_start_failed",
+                    format!("daemon process exited immediately with status {exit}"),
+                ));
             }
-            return Err(CliError::runtime(
-                "daemon_start_failed",
-                format!("daemon process exited immediately with status {exit}"),
-            ));
         }
         thread::sleep(Duration::from_millis(25));
     }
