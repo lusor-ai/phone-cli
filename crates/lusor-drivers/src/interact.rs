@@ -331,6 +331,7 @@ fn is_non_interactive_layout_container(el: &InteractElement) -> bool {
         "recyclerview",
         "viewpager",
         "viewpager2",
+        "composeview",
     ];
     if is_interactive_occluder(el) {
         return false;
@@ -5675,6 +5676,49 @@ mod tests {
             assert_eq!(compute_occluders(&elements, screen), vec![Some(1), None]);
             assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(1));
         }
+    }
+
+    #[test]
+    fn empty_compose_host_over_visible_rows_is_not_an_occluder() {
+        // Bumble 5.497.0 keeps an empty ComposeView modal host over its Preferences rows.
+        let screen = Some((1272.0, 2772.0));
+        let row = sample_el(
+            "Between 25 and 35",
+            None,
+            Some("com.bumble.app:id/rangePicker_filterText"),
+            "android.widget.TextView",
+            [129, 1188, 1014, 81],
+        );
+        let host = sample_el(
+            "",
+            None,
+            Some("com.bumble.app:id/basicFilters_composeModalHost"),
+            "androidx.compose.ui.platform.ComposeView",
+            [0, 565, 1272, 2121],
+        );
+        let elements = vec![row.clone(), host.clone()];
+        assert_eq!(compute_occluders(&elements, screen), vec![None, None]);
+        assert_eq!(occluded_by_later_element(&elements, screen, 0), None);
+
+        // A control drawn inside the host still covers the row.
+        let button = sample_el(
+            "Get offer",
+            None,
+            None,
+            "android.widget.Button",
+            [65, 1100, 1142, 300],
+        );
+        let elements = vec![row.clone(), host.clone(), button];
+        assert_eq!(
+            compute_occluders(&elements, screen),
+            vec![Some(2), None, None]
+        );
+
+        // So does a host that takes the tap itself.
+        let mut clickable = host;
+        clickable.clickable = true;
+        let elements = vec![row, clickable];
+        assert_eq!(compute_occluders(&elements, screen), vec![Some(1), None]);
     }
 
     #[test]
