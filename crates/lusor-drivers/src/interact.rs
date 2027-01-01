@@ -1121,6 +1121,11 @@ pub trait InteractBackend {
         None
     }
 
+    /// Best-effort touchable bounds for the Android system taskbar.
+    fn taskbar_frame(&mut self) -> Option<Frame> {
+        None
+    }
+
     /// Taps the given coordinates.
     ///
     /// # Errors
@@ -2420,6 +2425,34 @@ impl<B: InteractBackend> InteractEngine<B> {
         })
     }
 
+    // Probe only near the bottom edge. The threshold limits shell round trips,
+    // never rejects a target by itself. Explicit coordinate taps remain intentional.
+    fn check_taskbar(&mut self, target: &ResolvedTarget) -> Result<(), InteractError> {
+        let Some(size) = self.active_snapshot.as_ref().and_then(|s| s.size) else {
+            return Ok(());
+        };
+        let Point { x, y } = target.point;
+        if target.element.is_none()
+            || self.backend.platform() != Platform::Android
+            || i64::from(y) * 8 < i64::from(size.height) * 7
+        {
+            return Ok(());
+        }
+        if let Some([left, top, width, height]) = self.backend.taskbar_frame() {
+            if x >= left
+                && x < left.saturating_add(width)
+                && y >= top
+                && y < top.saturating_add(height)
+            {
+                self.invalidate();
+                return Err(InteractError::InvalidFrame(
+                    "element center is inside the Android taskbar; scroll the row into view and take a fresh snapshot".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Resolves `target`, invalidates the active snapshot, and dispatches a tap at box center.
     ///
     /// # Errors
@@ -2427,6 +2460,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// Returns target resolution errors (including [`InteractError::StaleRef`]) or driver errors.
     pub fn tap(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
         let resolved = self.resolve_target(target)?;
+        self.check_taskbar(&resolved)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         self.invalidate();
         if let (Some(ref_id), Some(seq)) = (resolved.r#ref.as_deref(), snapshot_seq) {
@@ -2757,6 +2791,7 @@ mod tests {
         platform: Platform,
         screen: RawScreen,
         calls: Vec<Call>,
+        taskbar: Option<Frame>,
         untargeted_type_error: Option<String>,
     }
 
@@ -2771,12 +2806,17 @@ mod tests {
                     formatted: None,
                 },
                 calls: Vec::new(),
+                taskbar: None,
                 untargeted_type_error: None,
             }
         }
     }
 
     impl InteractBackend for MockBackend {
+        fn taskbar_frame(&mut self) -> Option<Frame> {
+            self.taskbar
+        }
+
         fn platform(&self) -> Platform {
             self.platform
         }
@@ -3356,6 +3396,35 @@ mod tests {
             })
             .expect_err("wait must invalidate refs");
         assert!(matches!(after_wait, InteractError::StaleRef(_)));
+    }
+
+    #[test]
+    fn taskbar_rejects_covered_row_without_dispatch_or_coordinate_fallback() {
+        for (y, blocked) in [(2273, false), (2274, true), (2278, true)] {
+            let mut backend = MockBackend::new(
+                Platform::Android,
+                vec![sample_el(
+                    "Privacy controls",
+                    None,
+                    None,
+                    "android.widget.TextView",
+                    [63, y - 36, 377, 71],
+                )],
+            );
+            backend.taskbar = Some([0, 2274, 1080, 126]);
+            let mut engine = InteractEngine::new(backend);
+            let result = engine.tap(&Target::Selector(Selector::text("Privacy controls")));
+            if blocked {
+                assert!(matches!(result, Err(InteractError::InvalidFrame(_))));
+                assert_eq!(engine.backend().calls, vec![Call::ReadScreen]);
+                assert!(engine.active_snapshot().is_none());
+            } else {
+                result.expect("visible center");
+            }
+            engine
+                .tap(&Target::Coords(Point { x: 252, y }))
+                .expect("explicit coordinate");
+        }
     }
 
     #[test]

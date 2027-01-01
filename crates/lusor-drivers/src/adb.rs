@@ -37,6 +37,9 @@ pub const ANDROID_DISPLAY_SIZE_COMMAND: &str =
 /// Fixed `adb shell` command that reads where the on-screen keyboard is on each Android display.
 pub const ANDROID_SOFT_KEYBOARD_COMMAND: &str =
     "dumpsys window displays | grep -E 'mDisplayId=|InsetsSource .*type=(ime|ITYPE_IME) '";
+/// Limit input diagnostics to the system taskbar geometry. Drop window tokens on-device.
+pub const ANDROID_TASKBAR_COMMAND: &str =
+    "dumpsys input | grep ' Taskbar, id=' | sed -E 's/applicationInfo.*touchableRegion=/touchableRegion=/; s/, ownerPid=.*//'";
 /// Android system packages that host runtime permission prompts.
 pub const ANDROID_PERMISSION_PROMPT_PACKAGES: &[&str] = &[
     "com.google.android.permissioncontroller",
@@ -1288,6 +1291,24 @@ pub fn parse_soft_keyboard_frame(stdout: &str) -> Option<Frame> {
     None
 }
 
+/// Read a single trusted, touchable taskbar rectangle on the default display.
+/// Unknown formats and nonrectangular regions provide no evidence of coverage.
+#[must_use]
+pub fn parse_taskbar_frame(stdout: &str) -> Option<Frame> {
+    stdout.lines().find_map(|line| {
+        if !line.contains(" Taskbar, id=")
+            || !line.contains(", displayId=0,")
+            || !line.contains("TRUSTED_OVERLAY")
+            || line.contains("NOT_TOUCHABLE")
+            || line.contains("NOT_VISIBLE")
+        {
+            return None;
+        }
+        let (_, bounds) = line.split_once(", touchableRegion=")?;
+        parse_corner_bounds(bounds.trim())
+    })
+}
+
 /// Parses `[left,top][right,bottom]` into a non-empty `[x, y, width, height]` frame.
 fn parse_corner_bounds(bounds: &str) -> Option<Frame> {
     let (top_left, bottom_right) = bounds
@@ -2336,6 +2357,19 @@ impl AdbClient {
         Ok(parse_soft_keyboard_frame(&String::from_utf8_lossy(
             &out.stdout,
         )))
+    }
+
+    /// Returns the touchable taskbar region when reported by `InputDispatcher`.
+    #[must_use]
+    pub fn taskbar_frame(&self) -> Option<Frame> {
+        let out = self
+            .run_raw_with_timeout(
+                &["shell", ANDROID_TASKBAR_COMMAND],
+                "shell dumpsys input",
+                self.timeout.min(DISPLAY_SIZE_TIMEOUT),
+            )
+            .ok()?;
+        parse_taskbar_frame(&String::from_utf8_lossy(&out.stdout))
     }
 
     /// Dumps the raw Android accessibility hierarchy XML via `uiautomator dump`.
@@ -6131,6 +6165,22 @@ exit 1"#,
     }
 
     #[cfg(unix)]
+    #[test]
+    fn taskbar_uses_touchable_region_only_for_trusted_default_display() {
+        let line = "0: name=abc Taskbar, id=96, displayId=0, inputConfig=TRUSTED_OVERLAY | SLIPPERY, frame=[0,2000][1080,2160], touchableRegion=[0,2034][1080,2160]";
+        assert_eq!(parse_taskbar_frame(line), Some([0, 2034, 1080, 126]));
+        for bad in [
+            line.replace("displayId=0", "displayId=1"),
+            line.replace("TRUSTED_OVERLAY", "NOT_FOCUSABLE"),
+            line.replace("SLIPPERY", "NOT_TOUCHABLE"),
+            line.replace("SLIPPERY", "NOT_VISIBLE"),
+            line.replace("2034", "2160"),
+            format!("{line}|[0,0][1,1]"),
+        ] {
+            assert_eq!(parse_taskbar_frame(&bad), None);
+        }
+    }
+
     #[test]
     fn resolves_adb_exe_from_wsl2_path_and_windows_user_sdk() {
         let tmp = tempfile::tempdir().expect("tempdir");

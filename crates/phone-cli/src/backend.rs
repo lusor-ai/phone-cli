@@ -936,6 +936,20 @@ impl InteractBackend for LocalAdbBackend {
         }
     }
 
+    fn taskbar_frame(&mut self) -> Option<Frame> {
+        match &self.transport {
+            AdbTransportMode::System(client) => client.taskbar_frame(),
+            AdbTransportMode::Direct { .. } => {
+                let out = self
+                    .ensure_direct_session()
+                    .ok()?
+                    .shell(lusor_drivers::adb::ANDROID_TASKBAR_COMMAND)
+                    .ok()?;
+                lusor_drivers::adb::parse_taskbar_frame(&out)
+            }
+        }
+    }
+
     fn soft_keyboard_frame(&mut self) -> Option<Frame> {
         match &self.transport {
             AdbTransportMode::System(client) => client.soft_keyboard_frame().ok()?,
@@ -4896,6 +4910,11 @@ impl InteractBackend for LocalEngineBackend {
         self.inner.current_screen_size()
     }
 
+    fn taskbar_frame(&mut self) -> Option<Frame> {
+        self.check_active_lease().ok()?;
+        self.inner.taskbar_frame()
+    }
+
     fn soft_keyboard_frame(&mut self) -> Option<Frame> {
         self.check_active_lease().ok()?;
         self.inner.soft_keyboard_frame()
@@ -5226,6 +5245,13 @@ impl InteractBackend for BoxedLocalBackend {
             Self::Vphone(b) => b.current_screen_size(),
             Self::X86sim(b) => b.current_screen_size(),
             Self::MacOs(b) => b.current_screen_size(),
+        }
+    }
+
+    fn taskbar_frame(&mut self) -> Option<Frame> {
+        match self {
+            Self::Android(b) => b.taskbar_frame(),
+            _ => None,
         }
     }
 
