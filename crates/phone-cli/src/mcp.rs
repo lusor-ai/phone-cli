@@ -1695,11 +1695,8 @@ fn parse_mcp_tool_call_with_screenshot_root(
             Command::Doctor(target)
         }
         "phone_snapshot" => {
-            let interactive = args
-                .get("interactive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let som_flag = args.get("som").and_then(Value::as_bool).unwrap_or(false);
+            let interactive = parse_mcp_bool(args, "interactive")?;
+            let som_flag = parse_mcp_bool(args, "som")?;
             if global.cloud && som_flag {
                 return Err(CliError::bad_request(
                     "unsupported_cloud_option",
@@ -1723,11 +1720,8 @@ fn parse_mcp_tool_call_with_screenshot_root(
             } else {
                 SnapshotReadMode::Tree
             };
-            let screenshot = args
-                .get("screenshot")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                .then_some(SnapshotScreenshotSpec {
+            let screenshot =
+                parse_mcp_bool(args, "screenshot")?.then_some(SnapshotScreenshotSpec {
                     path: None,
                     base64: true,
                 });
@@ -1749,11 +1743,8 @@ fn parse_mcp_tool_call_with_screenshot_root(
             }
         }
         "phone_read" => {
-            let interactive = args
-                .get("interactive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let som_flag = args.get("som").and_then(Value::as_bool).unwrap_or(false);
+            let interactive = parse_mcp_bool(args, "interactive")?;
+            let som_flag = parse_mcp_bool(args, "som")?;
             if global.cloud && som_flag {
                 return Err(CliError::bad_request(
                     "unsupported_cloud_option",
@@ -1777,11 +1768,8 @@ fn parse_mcp_tool_call_with_screenshot_root(
             } else {
                 SnapshotReadMode::Tree
             };
-            let screenshot = args
-                .get("screenshot")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                .then_some(SnapshotScreenshotSpec {
+            let screenshot =
+                parse_mcp_bool(args, "screenshot")?.then_some(SnapshotScreenshotSpec {
                     path: None,
                     base64: true,
                 });
@@ -1812,7 +1800,12 @@ fn parse_mcp_tool_call_with_screenshot_root(
                 .and_then(Value::as_str)
                 .ok_or_else(|| CliError::bad_request("bad_request", "direction is required"))?;
             let direction = Direction::parse(dir_str)?;
-            let amount = args.get("amount").and_then(Value::as_f64).unwrap_or(0.6);
+            let amount = match args.get("amount") {
+                None | Some(Value::Null) => 0.6,
+                Some(value) => value.as_f64().ok_or_else(|| {
+                    CliError::bad_request("bad_request", "amount must be a number")
+                })?,
+            };
             if !amount.is_finite() || amount <= 0.0 || amount > 1.0 {
                 return Err(CliError::bad_request(
                     "bad_request",
@@ -1911,10 +1904,13 @@ fn parse_mcp_tool_call_with_screenshot_root(
                 .get("action")
                 .and_then(Value::as_str)
                 .ok_or_else(|| CliError::bad_request("bad_request", "action is required"))?;
-            let port = args
-                .get("port")
-                .and_then(Value::as_u64)
-                .and_then(|n| u16::try_from(n).ok())
+            let port = parse_mcp_uint(args, "port")?
+                .map(|n| {
+                    u16::try_from(n).map_err(|_| {
+                        CliError::bad_request("bad_request", "port must be between 0 and 65535")
+                    })
+                })
+                .transpose()?
                 .filter(|&p| p > 0);
             let tab = args
                 .get("tab")
@@ -1927,10 +1923,7 @@ fn parse_mcp_tool_call_with_screenshot_root(
                         Some(raw) if !raw.trim().is_empty() => Some(BrowserProtocol::parse(raw)?),
                         _ => None,
                     };
-                    let raw_compat = args
-                        .get("cdpCompat")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                    let raw_compat = parse_mcp_bool(args, "cdpCompat")?;
                     if protocol == Some(BrowserProtocol::Webkit) && raw_compat {
                         return Err(CliError::bad_request(
                             "bad_request",
@@ -2064,7 +2057,7 @@ fn parse_mcp_tool_call_with_screenshot_root(
         }
         "phone_map_validate" => {
             let input = parse_mcp_map_input(args)?;
-            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(false);
+            let strict = parse_mcp_bool(args, "strict")?;
             Command::Map(MapAction::Validate { input, strict })
         }
         other => {
@@ -2078,9 +2071,44 @@ fn parse_mcp_tool_call_with_screenshot_root(
     Ok((global, cmd))
 }
 
+/// Reads an optional boolean argument. A wrong type is an error: reading `"true"` as absent would run a
+/// different action (a tap instead of a long press, an append instead of a replace) and report success.
+fn parse_mcp_bool(args: &Value, key: &str) -> Result<bool, CliError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(CliError::bad_request(
+            "bad_request",
+            format!("{key} must be a boolean"),
+        )),
+    }
+}
+
+/// Reads an optional non-negative integer argument, refusing any other type.
+fn parse_mcp_uint(args: &Value, key: &str) -> Result<Option<u64>, CliError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+            CliError::bad_request(
+                "bad_request",
+                format!("{key} must be a non-negative integer"),
+            )
+        }),
+    }
+}
+
+fn parse_mcp_index(args: &Value) -> Result<Option<usize>, CliError> {
+    parse_mcp_uint(args, "index")?
+        .map(|n| {
+            usize::try_from(n)
+                .map_err(|_| CliError::bad_request("bad_request", "index out of range"))
+        })
+        .transpose()
+}
+
 fn parse_mcp_tap_command(args: &Value) -> Result<Command, CliError> {
     let spec = parse_mcp_tap(args)?;
-    let long_flag = args.get("long").and_then(Value::as_bool).unwrap_or(false);
+    let long_flag = parse_mcp_bool(args, "long")?;
     let duration_val = args.get("durationMs").or_else(|| args.get("ms"));
     let duration_ms = match duration_val {
         None | Some(Value::Null) => None,
@@ -2110,10 +2138,7 @@ fn parse_mcp_tap_command(args: &Value) -> Result<Command, CliError> {
 
 fn parse_mcp_tap(args: &Value) -> Result<TapSpec, CliError> {
     let seq = args.get("seq").and_then(Value::as_u64);
-    let index = args
-        .get("index")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok());
+    let index = parse_mcp_index(args)?;
 
     if let Some(r) = args.get("ref").and_then(Value::as_str) {
         return Ok(TapSpec {
@@ -2175,13 +2200,10 @@ fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| CliError::bad_request("bad_request", "text is required"))?
         .to_string();
-    let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
-    let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+    let clear = parse_mcp_bool(args, "clear")?;
+    let submit = parse_mcp_bool(args, "submit")?;
     let seq = args.get("seq").and_then(Value::as_u64);
-    let index = args
-        .get("index")
-        .and_then(Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok());
+    let index = parse_mcp_index(args)?;
 
     let target = if let Some(r) = args.get("ref").and_then(Value::as_str) {
         Some(Target::Ref {
@@ -2219,12 +2241,7 @@ fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
 }
 
 fn parse_mcp_swipe(args: &Value) -> Result<SwipeSpec, CliError> {
-    let duration_ms = args
-        .get("ms")
-        .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|&n| (1..=60_000).contains(&n))
-        .unwrap_or(300);
+    let duration_ms = parse_mcp_u32_opt(args, "ms", "ms", 300, 1, 60_000)?;
 
     if let Some(dir) = args.get("direction").and_then(Value::as_str) {
         return Ok(SwipeSpec::Directed {

@@ -29728,3 +29728,91 @@ adb-R52W999999B-xY7zQr._adb-tls-connect._tcp   device product:gta9p model:SM_X11
     assert!(err.message.ends_with("pass --device <id-or-name>"));
     assert!(!err.message.contains("--platform"));
 }
+
+#[test]
+fn mcp_refuses_wrong_typed_optional_arguments_instead_of_ignoring_them() {
+    use serde_json::json;
+    let cases = [
+        ("phone_tap", json!({"x": 1, "y": 2, "long": "true"}), "long"),
+        ("phone_tap", json!({"text": "OK", "index": "1"}), "index"),
+        (
+            "phone_type",
+            json!({"text": "hi", "clear": "true"}),
+            "clear",
+        ),
+        ("phone_type", json!({"text": "hi", "submit": 1}), "submit"),
+        (
+            "phone_type",
+            json!({"text": "hi", "desc": "To", "index": -1}),
+            "index",
+        ),
+        (
+            "phone_swipe",
+            json!({"direction": "up", "ms": "2000"}),
+            "ms",
+        ),
+        ("phone_swipe", json!({"direction": "up", "ms": 0}), "ms"),
+        (
+            "phone_scroll",
+            json!({"direction": "down", "amount": "0.9"}),
+            "amount",
+        ),
+        (
+            "phone_snapshot",
+            json!({"interactive": "true"}),
+            "interactive",
+        ),
+        (
+            "phone_snapshot",
+            json!({"screenshot": "true"}),
+            "screenshot",
+        ),
+        ("phone_read", json!({"som": 1}), "som"),
+        (
+            "phone_map_validate",
+            json!({"map": {}, "strict": "true"}),
+            "strict",
+        ),
+        (
+            "phone_browser",
+            json!({"action": "tabs", "port": "9222"}),
+            "port",
+        ),
+        (
+            "phone_browser",
+            json!({"action": "ws", "cdpCompat": "true"}),
+            "cdpCompat",
+        ),
+    ];
+    for (tool, args, field) in cases {
+        let Err(err) = crate::mcp::parse_mcp_tool_call(tool, &args, &GlobalOptions::default())
+        else {
+            panic!("{tool} {args} was accepted");
+        };
+        let shown = format!("{err:?}");
+        assert!(
+            shown.contains(&format!("{field} must")),
+            "{tool} {args}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn mcp_still_accepts_null_and_well_typed_optional_arguments() {
+    use serde_json::json;
+    let ok = [
+        ("phone_tap", json!({"x": 1, "y": 2, "long": null})),
+        (
+            "phone_type",
+            json!({"text": "hi", "clear": true, "submit": false, "index": null}),
+        ),
+        ("phone_swipe", json!({"direction": "up", "ms": null})),
+        ("phone_scroll", json!({"direction": "down", "amount": 1})),
+    ];
+    for (tool, args) in ok {
+        assert!(
+            crate::mcp::parse_mcp_tool_call(tool, &args, &GlobalOptions::default()).is_ok(),
+            "{tool} {args}"
+        );
+    }
+}
