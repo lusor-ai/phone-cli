@@ -113,15 +113,23 @@ impl InteractElement {
     }
 
     /// Returns `true` when this element is a text entry field, whose `text` is what was typed
-    /// into it and not a label (Android `EditText`, iOS and macOS text, secure and search fields).
+    /// into it and not a label. Covers the classes `phone-cli` prints as `input`, `search` or
+    /// `password`: Android `EditText` and `AutoCompleteTextView`, and the iOS and macOS text,
+    /// secure and search fields and text views.
     #[must_use]
     pub fn is_text_entry(&self) -> bool {
         let lower = self.class.to_ascii_lowercase();
         lower.contains("edittext")
+            || lower.contains("autocompletetextview")
             || lower.contains("textfield")
             || lower.contains("searchfield")
+            || lower.contains("searchbar")
             || lower.contains("textarea")
             || lower.contains("textinput")
+            || lower.contains("combobox")
+            || lower.contains("password")
+            || lower.contains("xcuielementtypetextview")
+            || lower == "uitextview"
     }
 
     /// Returns `true` when this element behaves as a slider or seekbar.
@@ -1947,7 +1955,9 @@ fn is_snapshot_continuous(
 /// field and the other elements that carry the same words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelectorIntent {
-    /// `tap` and `long-tap`: the caller wants the control or label, not the field.
+    /// [`InteractEngine::resolve_target`]: no tie is broken.
+    Strict,
+    /// `tap` and `long-tap`: the caller is not after the field it has just typed into.
     Activate,
     /// `type` with a selector: the caller wants the field.
     Fill,
@@ -1957,10 +1967,12 @@ enum SelectorIntent {
 /// elements.
 ///
 /// A search box holds the query that was just typed, so `tap --text "Language"` after typing
-/// "language" matches both the box and the result row. For [`SelectorIntent::Activate`] the single
-/// match that is not a text entry field wins, and for [`SelectorIntent::Fill`] the single text
-/// entry field wins. Returns `None`, leaving the match ambiguous, when the matches are all of one
-/// kind or more than one candidate remains.
+/// "language" matches both the focused box and the result row. For [`SelectorIntent::Activate`]
+/// the focused text entry fields are set aside and the single remaining match wins. An unfocused
+/// field is kept, because a tap may be meant to focus it. For [`SelectorIntent::Fill`] the single
+/// text entry field wins. Returns `None`, leaving the match ambiguous, for
+/// [`SelectorIntent::Strict`], for `res` selectors, when nothing was set aside, or when more than
+/// one candidate remains.
 fn break_text_entry_tie<'a>(
     matches: &[&'a InteractElement],
     selector: &Selector,
@@ -1969,11 +1981,12 @@ fn break_text_entry_tie<'a>(
     if selector.kind == SelectorKind::Res {
         return None;
     }
-    let want_text_entry = intent == SelectorIntent::Fill;
-    let mut wanted = matches
-        .iter()
-        .copied()
-        .filter(|el| el.is_text_entry() == want_text_entry);
+    let keep = |el: &InteractElement| match intent {
+        SelectorIntent::Strict => true,
+        SelectorIntent::Activate => !(el.is_text_entry() && el.focused == Some(true)),
+        SelectorIntent::Fill => el.is_text_entry(),
+    };
+    let mut wanted = matches.iter().copied().filter(|el| keep(el));
     let first = wanted.next()?;
     wanted.next().is_none().then_some(first)
 }
@@ -2228,6 +2241,17 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// or [`InteractError::AmbiguousMatch`] for selectors, or [`InteractError::InvalidFrame`] when
     /// the matched element lacks usable bounds.
     pub fn resolve_target(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
+        self.resolve_target_for(target, SelectorIntent::Strict)
+    }
+
+    /// Resolves a [`Target`] the way [`InteractEngine::tap`] does, for callers such as `long-tap`
+    /// that dispatch their own gesture: when a `text` or `desc` selector matches a focused text
+    /// entry field and exactly one other element, the other element is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`InteractEngine::resolve_target`].
+    pub fn resolve_tap_target(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
         self.resolve_target_for(target, SelectorIntent::Activate)
     }
 
@@ -2443,7 +2467,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     ///
     /// Returns target resolution errors (including [`InteractError::StaleRef`]) or driver errors.
     pub fn tap(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
-        let resolved = self.resolve_target(target)?;
+        let resolved = self.resolve_target_for(target, SelectorIntent::Activate)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         self.invalidate();
         if let (Some(ref_id), Some(seq)) = (resolved.r#ref.as_deref(), snapshot_seq) {
@@ -2466,7 +2490,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         &mut self,
         target: &Target,
     ) -> Result<HumanizedTapDispatch, InteractError> {
-        let mut resolved = self.resolve_target(target)?;
+        let mut resolved = self.resolve_target_for(target, SelectorIntent::Activate)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
         self.invalidate();
@@ -3150,104 +3174,167 @@ mod tests {
         assert!(matches!(after_wait, InteractError::StaleRef(_)));
     }
 
+    fn tie_label(text: &str, y: i32) -> InteractElement {
+        sample_el(text, None, None, "android.widget.TextView", [0, y, 400, 80])
+    }
+
+    fn tie_field(cls: &str, text: &str, y: i32, focused: bool) -> InteractElement {
+        let mut el = sample_el(text, None, None, cls, [0, y, 400, 80]);
+        el.focused = focused.then_some(true);
+        el
+    }
+
+    fn tie_engine(elements: Vec<InteractElement>) -> InteractEngine<MockBackend> {
+        InteractEngine::new(MockBackend::new(Platform::Android, elements))
+    }
+
     #[test]
-    fn text_selector_tie_between_a_search_box_and_its_result_follows_the_command() {
-        // Telegram Settings search on Android after typing "language": the box holds the query
-        // and the result row is labeled "Language".
+    fn text_selector_tie_between_a_focused_search_box_and_its_result_follows_the_command() {
+        // Telegram Settings search on Android after typing "language": the focused box holds the
+        // query and the result row is labeled "Language".
         let screen = || {
             vec![
-                sample_el(
-                    "Language",
-                    None,
-                    None,
-                    "android.widget.TextView",
-                    [234, 529, 196, 61],
-                ),
-                sample_el(
-                    "language",
-                    None,
-                    None,
-                    "android.widget.EditText",
-                    [215, 110, 729, 130],
-                ),
+                tie_label("Language", 500),
+                tie_field("android.widget.EditText", "language", 100, true),
             ]
         };
         let selector = Target::Selector(Selector::text("Language"));
+        let row = Point { x: 200, y: 540 };
+        let field = Point { x: 200, y: 140 };
 
-        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, screen()));
-        let tapped = engine.tap(&selector).expect("tap picks the result row");
-        assert_eq!(tapped.point, Point { x: 332, y: 560 });
+        let tapped = tie_engine(screen())
+            .tap(&selector)
+            .expect("tap picks the result row");
+        assert_eq!(tapped.point, row);
 
-        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, screen()));
-        let filled = engine
+        let held = tie_engine(screen())
+            .resolve_tap_target(&selector)
+            .expect("long-tap picks the result row");
+        assert_eq!(held.point, row);
+
+        let filled = tie_engine(screen())
             .fill(&selector, "theme", true)
             .expect("type picks the search box");
         let FillDispatch::TapAndType { resolved } = filled else {
             panic!("expected a tap and type dispatch");
         };
-        assert_eq!(resolved.point, Point { x: 580, y: 175 });
+        assert_eq!(resolved.point, field);
+
+        // Resolving without a command breaks no tie.
+        assert!(matches!(
+            tie_engine(screen())
+                .resolve_target(&selector)
+                .expect_err("strict"),
+            InteractError::AmbiguousMatch { count: 2, .. }
+        ));
 
         // `--index` still counts every match, in screen order.
-        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, screen()));
-        let second = engine
+        let second = tie_engine(screen())
             .resolve_target(&Target::Selector(Selector::text("Language").with_index(1)))
             .expect("index 1 is the search box");
-        assert_eq!(second.point, Point { x: 580, y: 175 });
+        assert_eq!(second.point, field);
+    }
+
+    #[test]
+    fn tap_on_a_heading_and_an_unfocused_field_with_the_same_words_stays_ambiguous() {
+        // A static "Search" heading above an unfocused field showing "Search": the tap may be
+        // meant to focus the field, so nothing is chosen.
+        let screen = || {
+            vec![
+                tie_label("Search", 100),
+                tie_field("android.widget.EditText", "Search", 300, false),
+            ]
+        };
+        let selector = Target::Selector(Selector::text("Search"));
+
+        assert!(matches!(
+            tie_engine(screen()).tap(&selector).expect_err("tap"),
+            InteractError::AmbiguousMatch { count: 2, .. }
+        ));
+        assert!(matches!(
+            tie_engine(screen())
+                .resolve_tap_target(&selector)
+                .expect_err("long-tap"),
+            InteractError::AmbiguousMatch { count: 2, .. }
+        ));
+
+        // `type` still wants the field, focused or not.
+        let filled = tie_engine(screen())
+            .fill(&selector, "theme", true)
+            .expect("type picks the field");
+        let FillDispatch::TapAndType { resolved } = filled else {
+            panic!("expected a tap and type dispatch");
+        };
+        assert_eq!(resolved.point, Point { x: 200, y: 340 });
     }
 
     #[test]
     fn text_selector_tie_stays_ambiguous_when_the_command_cannot_decide() {
-        let label = |y: i32| {
-            sample_el(
-                "Language",
-                None,
-                None,
-                "android.widget.TextView",
-                [0, y, 400, 80],
-            )
-        };
-        let field = |y: i32| {
-            sample_el(
-                "language",
-                None,
-                None,
-                "android.widget.EditText",
-                [0, y, 400, 80],
-            )
-        };
         let selector = Target::Selector(Selector::text("Language"));
+        let edit = "android.widget.EditText";
 
-        // Two labels and one field: a tap still cannot choose between the labels.
-        let mut engine = InteractEngine::new(MockBackend::new(
-            Platform::Android,
-            vec![label(100), label(200), field(300)],
-        ));
+        // Two labels and the focused field: a tap still cannot choose between the labels.
         assert!(matches!(
-            engine.tap(&selector).expect_err("two labels"),
+            tie_engine(vec![
+                tie_label("Language", 100),
+                tie_label("Language", 200),
+                tie_field(edit, "language", 300, true),
+            ])
+            .tap(&selector)
+            .expect_err("two labels"),
             InteractError::AmbiguousMatch { count: 3, .. }
         ));
 
         // Two fields and one label: `type` still cannot choose between the fields.
-        let mut engine = InteractEngine::new(MockBackend::new(
-            Platform::Android,
-            vec![label(100), field(200), field(300)],
-        ));
         assert!(matches!(
-            engine
-                .fill(&selector, "theme", false)
-                .expect_err("two fields"),
+            tie_engine(vec![
+                tie_label("Language", 100),
+                tie_field(edit, "language", 200, true),
+                tie_field(edit, "language", 300, false),
+            ])
+            .fill(&selector, "theme", false)
+            .expect_err("two fields"),
             InteractError::AmbiguousMatch { count: 3, .. }
         ));
 
-        // Two fields only: nothing to prefer, for a tap or for `type`.
-        let mut engine = InteractEngine::new(MockBackend::new(
-            Platform::Android,
-            vec![field(100), field(200)],
-        ));
+        // Two labels and no field: nothing is set aside.
         assert!(matches!(
-            engine.tap(&selector).expect_err("fields only"),
+            tie_engine(vec![tie_label("Language", 100), tie_label("Language", 200)])
+                .tap(&selector)
+                .expect_err("labels only"),
             InteractError::AmbiguousMatch { count: 2, .. }
         ));
+    }
+
+    #[test]
+    fn text_entry_classes_match_the_ones_printed_as_inputs() {
+        for cls in [
+            "android.widget.EditText",
+            "android.widget.AutoCompleteTextView",
+            "XCUIElementTypeTextField",
+            "XCUIElementTypeSecureTextField",
+            "XCUIElementTypeSearchField",
+            "XCUIElementTypeTextView",
+            "UITextView",
+        ] {
+            assert!(tie_field(cls, "x", 0, false).is_text_entry(), "{cls}");
+        }
+        for cls in [
+            "android.widget.TextView",
+            "android.widget.Button",
+            "XCUIElementTypeStaticText",
+        ] {
+            assert!(!tie_field(cls, "x", 0, false).is_text_entry(), "{cls}");
+        }
+
+        // An autocomplete box that is focused is set aside for a tap like any other field.
+        let tapped = tie_engine(vec![
+            tie_label("Language", 500),
+            tie_field("android.widget.AutoCompleteTextView", "language", 100, true),
+        ])
+        .tap(&Target::Selector(Selector::text("Language")))
+        .expect("tap picks the result row");
+        assert_eq!(tapped.point, Point { x: 200, y: 540 });
     }
 
     #[test]

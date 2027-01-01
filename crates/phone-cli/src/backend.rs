@@ -5549,7 +5549,7 @@ pub fn execute_engine_long_tap<B: InteractBackend>(
     spec: &LongTapSpec,
 ) -> Result<CommandOutput, CliError> {
     let resolved = engine
-        .resolve_target(&spec.target)
+        .resolve_tap_target(&spec.target)
         .map_err(map_interact_error)?;
     engine
         .swipe(resolved.point, resolved.point, spec.duration_ms)
