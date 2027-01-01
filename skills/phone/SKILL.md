@@ -252,6 +252,10 @@ When `stale_ref` or `StaleRefError` happens:
 2. Pick the updated ref for only the single step that failed.
 3. Retry only that failed step with the fresh ref and `seq`. Never replay earlier steps that already succeeded.
 
+## Recovering from screen_off
+
+On Android, `phone snapshot`, `phone read`, and selector taps fail with `screen_off` when the display has gone to sleep and the screen cannot be read. Taps, swipes, and typing sent to a dark screen do nothing, so treat any step since your last successful read as not done. Run `phone press wakeup`, unlock the phone if a lock screen shows, run `phone snapshot`, and redo only the steps the fresh screen shows are missing.
+
 ## Safety boundaries
 
 Apply these rules on every run:

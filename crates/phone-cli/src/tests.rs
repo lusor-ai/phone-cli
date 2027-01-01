@@ -20798,6 +20798,94 @@ mod daemon_and_android_dex_tests {
         );
     }
 
+    #[cfg(unix)]
+    fn screen_state_backend(
+        dir: &TempDir,
+        screen: &str,
+        dump: &str,
+        dex_reply: Result<String, AndroidDexError>,
+    ) -> (LocalAdbBackend, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let log = dir.path().join("adb.log");
+        let stub = dir.path().join("stub-adb.sh");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\ncase \"$*\" in\n  *\"deviceidle get screen\"*) printf '{screen}\\n' ;;\n  *\"uiautomator dump --windows\"*) printf '%s' '{dump}' ;;\nesac\nexit 0\n",
+            log = log.display()
+        );
+        std::fs::write(&stub, script).expect("write stub adb");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub adb");
+        let (transport, _) = ScriptedDexTransport::new(vec![dex_reply]);
+        let dex = AndroidDexClient::from_transport("emulator-5554".into(), Box::new(transport));
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        (LocalAdbBackend::with_dex(client, dex), log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_adb_read_screen_reports_screen_off_only_when_android_says_so() {
+        const TREE: &str = r#"<hierarchy rotation="0"><node text="Ok" class="android.widget.Button" package="p" clickable="true" enabled="true" bounds="[0,0][100,100]" /></hierarchy>"#;
+        const NULL_ROOT: &str = "ERROR: null root node returned by UiTestAutomationBridge.";
+        let failed = || {
+            Err(AndroidDexError::Remote {
+                op: "snapshot".into(),
+                message: "null root node".into(),
+                details: None,
+            })
+        };
+
+        let dir = TempDir::new().expect("tempdir");
+        let (mut backend, _) = screen_state_backend(&dir, "false", NULL_ROOT, failed());
+        let err = backend.read_screen().expect_err("dark screen has no tree");
+        assert!(err.starts_with("screen_off: "), "{err}");
+        let cli =
+            crate::backend::map_interact_error(lusor_drivers::interact::InteractError::Driver(err));
+        assert_eq!(cli.code, "screen_off");
+        assert!(
+            cli.message.contains("uiautomator"),
+            "keeps the cause: {}",
+            cli.message
+        );
+        assert!(cli
+            .hint
+            .as_deref()
+            .unwrap_or("")
+            .contains("phone press wakeup"));
+
+        for unknown in ["", "Unknown get option: screen", "true"] {
+            let dir = TempDir::new().expect("tempdir");
+            let (mut backend, _) = screen_state_backend(&dir, unknown, NULL_ROOT, failed());
+            let err = backend.read_screen().expect_err("no tree");
+            assert!(!err.contains("screen_off"), "{unknown}: {err}");
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        let (mut backend, _) = screen_state_backend(&dir, "false", TREE, failed());
+        let screen = backend
+            .read_screen()
+            .expect("a readable tree wins even when not interactive");
+        assert!(screen
+            .elements
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Ok")));
+
+        let dir = TempDir::new().expect("tempdir");
+        let capture = json!({"id": 1, "ok": true, "data": {"capture": {
+            "screen_dimensions": {"width": 1080, "height": 2400},
+            "nodes": [{"stable_id": "n1", "class_name": "android.widget.Button", "text": "Ok",
+                "bounds": {"left": 0, "top": 0, "right": 100, "bottom": 100},
+                "depth": 0, "visibility_pct": 100, "flags": {"clickable": true, "enabled": true}}]
+        }}});
+        let (mut backend, log) = screen_state_backend(&dir, "false", TREE, Ok(capture.to_string()));
+        backend.read_screen().expect("helper snapshot succeeds");
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !calls.contains("deviceidle"),
+            "no extra adb call on success: {calls}"
+        );
+    }
+
     #[test]
     fn local_adb_backend_direct_adb_media_dispatch_and_fallback() {
         let calls = Arc::new(Mutex::new(Vec::<String>::new()));

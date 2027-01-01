@@ -32,10 +32,11 @@ use lusor_drivers::adb::{
     classify_android_form_factor, clipboard_unsupported_reason, encode_adb_text_args,
     is_android_permission_prompt, media_session_dispatch_failed, parse_current_display_size,
     parse_foreground_activity, parse_foreground_package, parse_pm_path_installed,
-    parse_pm_uninstall_succeeded, parse_soft_keyboard_frame, parse_text_input_connected,
-    validate_android_text, validate_open_url, validate_package_name, AdbConnection, AdbDevice,
-    AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
-    ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
+    parse_pm_uninstall_succeeded, parse_screen_on, parse_soft_keyboard_frame,
+    parse_text_input_connected, validate_android_text, validate_open_url, validate_package_name,
+    AdbConnection, AdbDevice, AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND,
+    ANDROID_FOREGROUND_COMMAND, ANDROID_SCREEN_STATE_COMMAND, ANDROID_SOFT_KEYBOARD_COMMAND,
+    ANDROID_TEXT_INPUT_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
 };
 use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -4262,6 +4263,16 @@ impl DirectAdbSession {
     pub fn text_input_connected(&mut self) -> Result<Option<bool>, DirectAdbError> {
         let out = self.shell(ANDROID_TEXT_INPUT_COMMAND)?;
         Ok(parse_text_input_connected(&out))
+    }
+
+    /// Reads whether the screen is on, or `None` when the device does not report it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the shell command cannot run.
+    pub fn screen_on(&mut self) -> Result<Option<bool>, DirectAdbError> {
+        let out = self.shell(ANDROID_SCREEN_STATE_COMMAND)?;
+        Ok(parse_screen_on(&out))
     }
 
     /// Probes Android device form factor and OS variant over shell.

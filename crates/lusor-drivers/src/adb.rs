@@ -40,6 +40,8 @@ pub const ANDROID_SOFT_KEYBOARD_COMMAND: &str =
 /// Fixed `adb shell` command that reads the text field currently connected to the keyboard.
 pub const ANDROID_TEXT_INPUT_COMMAND: &str =
     "dumpsys input_method | grep -E 'mServedInputConnection(Wrapper)?=|mInputShown='";
+/// Fixed `adb shell` command that prints `true` or `false` for whether the Android screen is on.
+pub const ANDROID_SCREEN_STATE_COMMAND: &str = "cmd deviceidle get screen";
 /// Android system packages that host runtime permission prompts.
 pub const ANDROID_PERMISSION_PROMPT_PACKAGES: &[&str] = &[
     "com.google.android.permissioncontroller",
@@ -1285,6 +1287,16 @@ pub fn parse_text_input_connected(stdout: &str) -> Option<bool> {
     reported.then_some(false)
 }
 
+/// Parses [`ANDROID_SCREEN_STATE_COMMAND`] output. Returns `None` for anything but `true` or `false`.
+#[must_use]
+pub fn parse_screen_on(stdout: &str) -> Option<bool> {
+    match stdout.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
 /// Parses the default display's visible on-screen keyboard from [`ANDROID_SOFT_KEYBOARD_COMMAND`]
 /// output.
 ///
@@ -2510,6 +2522,20 @@ impl AdbClient {
         Ok(parse_text_input_connected(&String::from_utf8_lossy(
             &out.stdout,
         )))
+    }
+
+    /// Reads whether the screen is on, or `None` when the device does not report it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the shell command cannot run.
+    pub fn screen_on(&self) -> Result<Option<bool>, AdbError> {
+        let out = self.run_raw_with_timeout(
+            &["shell", ANDROID_SCREEN_STATE_COMMAND],
+            "shell cmd deviceidle get screen",
+            self.timeout.min(DISPLAY_SIZE_TIMEOUT),
+        )?;
+        Ok(parse_screen_on(&String::from_utf8_lossy(&out.stdout)))
     }
 
     /// Dumps the raw Android accessibility hierarchy XML via `uiautomator dump`.

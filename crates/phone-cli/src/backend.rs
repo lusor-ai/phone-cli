@@ -597,6 +597,8 @@ enum AdbTransportMode {
 }
 
 const MAX_DEX_RESTARTS: u8 = 3;
+const ANDROID_SCREEN_OFF_ERROR: &str =
+    "screen_off: the Android screen is off, so its UI tree could not be read";
 
 /// Android local backend wrapping `lusor_drivers::AdbClient` or serverless [`DirectAdbSession`]
 /// with optional resident `android-engine` DEX acceleration (`AndroidDexClient`).
@@ -761,6 +763,18 @@ impl LocalAdbBackend {
         None
     }
 
+    /// Returns [`ANDROID_SCREEN_OFF_ERROR`] with `cause` appended when Android reports the screen
+    /// is off.
+    fn screen_off_error(&mut self, cause: &str) -> Option<String> {
+        let on = match &self.transport {
+            AdbTransportMode::System(client) => client.screen_on().ok()?,
+            AdbTransportMode::Direct { .. } => {
+                self.ensure_direct_session().ok()?.screen_on().ok()?
+            }
+        };
+        (on == Some(false)).then(|| format!("{ANDROID_SCREEN_OFF_ERROR} ({cause})"))
+    }
+
     fn drop_dex_on_transport_err(&mut self, err: &AndroidDexError) -> bool {
         if err.is_transport_broken() {
             self.dex = None;
@@ -904,17 +918,20 @@ impl InteractBackend for LocalAdbBackend {
                 }
             }
         }
-        if self.is_direct_adb() {
-            return self
-                .ensure_direct_session()?
+        let fallback = if self.is_direct_adb() {
+            self.ensure_direct_session()?
                 .capture_ui()
-                .map_err(|e| e.to_string());
-        }
-        let AdbTransportMode::System(client) = &self.transport else {
-            return Err("missing Android client".to_string());
+                .map_err(|e| e.to_string())
+        } else {
+            let AdbTransportMode::System(client) = &self.transport else {
+                return Err("missing Android client".to_string());
+            };
+            client
+                .dump_ui_xml()
+                .map(|xml| parse_uiautomator_snapshot(&xml, client.wm_size().ok()))
+                .map_err(|e| e.to_string())
         };
-        let xml = client.dump_ui_xml().map_err(|e| e.to_string())?;
-        Ok(parse_uiautomator_snapshot(&xml, client.wm_size().ok()))
+        fallback.map_err(|err| self.screen_off_error(&err).unwrap_or(err))
     }
 
     fn current_screen_size(&mut self) -> Option<ScreenSize> {
@@ -5535,12 +5552,17 @@ pub(crate) fn open_warm_local_target(global: &GlobalOptions) -> Result<OpenedWar
 
 /// Maps a native iOS driver error message into a structured [`CliError`], preserving
 /// active-call (`call_in_progress`), `RemotePairing` (`unpaired` / `pairing_rejected`),
-/// and pre-iOS 27 WDA remediation hints.
+/// and pre-iOS 27 WDA remediation hints. Also maps the Android `screen_off` read error.
 #[must_use]
 pub(crate) fn map_ios_driver_error(default_code: &'static str, msg: String) -> CliError {
     if msg.contains("call_in_progress") {
         return CliError::runtime("call_in_progress", msg)
             .with_hint("End the active phone or VoIP call on the iPhone and retry.");
+    }
+    if let Some(detail) = msg.strip_prefix("screen_off: ") {
+        return CliError::runtime("screen_off", detail).with_hint(
+            "Wake the phone with `phone press wakeup`, unlock it if a lock screen shows, then retry.",
+        );
     }
     if msg.contains("pairing_rejected:") {
         return CliError::runtime("pairing_rejected", msg);
