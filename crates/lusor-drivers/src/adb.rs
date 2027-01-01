@@ -6,8 +6,14 @@
 //! guaranteed child reaping.
 
 use std::collections::HashSet;
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Read;
+#[cfg(any(windows, test))]
+use std::net::SocketAddr;
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::thread;
@@ -2034,11 +2040,144 @@ fn read_bounded_pipe<R: Read>(mut reader: R) -> Vec<u8> {
 #[cfg(all(test, unix))]
 static STUB_ADB_EXEC_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+#[cfg(any(windows, test))]
+const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
+
+#[cfg(any(windows, test))]
+fn is_adb_executable_path(program: &OsStr) -> bool {
+    Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("adb"))
+}
+
+#[cfg(any(windows, test))]
+fn local_adb_server_addr(port_env: Option<&str>, socket_env: Option<&str>) -> Option<SocketAddr> {
+    if let Some(raw_socket) = socket_env.map(str::trim).filter(|s| !s.is_empty()) {
+        let spec = raw_socket.strip_prefix("tcp:")?;
+        let (host, port_str) = spec.rsplit_once(':')?;
+        if !host.eq_ignore_ascii_case("127.0.0.1") && !host.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok().filter(|p| *p > 0)?;
+        return Some(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
+    let port = match port_env.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => raw.parse::<u16>().ok().filter(|p| *p > 0)?,
+        None => DEFAULT_ADB_SERVER_PORT,
+    };
+    Some(SocketAddr::from(([127, 0, 0, 1], port)))
+}
+
+#[cfg(any(windows, test))]
+fn should_prestart_adb_server<'a>(
+    program: &OsStr,
+    args: impl IntoIterator<Item = &'a OsStr>,
+) -> bool {
+    if !is_adb_executable_path(program) {
+        return false;
+    }
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if let Some(s) = arg.to_str() {
+            if matches!(s, "-H" | "-P" | "-L") {
+                return false;
+            }
+            if matches!(s, "-s" | "-t") {
+                skip_next = true;
+                continue;
+            }
+            if s.starts_with('-') {
+                continue;
+            }
+            return !matches!(s, "version" | "kill-server");
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn windows_powershell_path() -> std::path::PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = Path::new(&root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    std::path::PathBuf::from("powershell.exe")
+}
+
+/// Starts the local `adb` daemon detached on Windows via `Start-Process` (`ShellExecuteExW`)
+/// before invoking `adb` directly. Rust's `std::process::Command` spawns children with
+/// `bInheritHandles = TRUE` on Windows, so letting `adb` auto-spawn `fork-server server`
+/// leaks the caller's stdout/stderr pipe handles into the long-lived daemon and hangs piped
+/// callers indefinitely even after this process exits.
+#[cfg(windows)]
+fn ensure_windows_adb_server(cmd: &Command) {
+    use std::net::TcpStream;
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const PROBE_TIMEOUT: Duration = Duration::from_millis(50);
+    const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+    if !should_prestart_adb_server(cmd.get_program(), cmd.get_args()) {
+        return;
+    }
+    let port_env = std::env::var("ANDROID_ADB_SERVER_PORT").ok();
+    let socket_env = std::env::var("ADB_SERVER_SOCKET")
+        .ok()
+        .or_else(|| std::env::var("ANDROID_ADB_SERVER_SOCKET").ok());
+    let Some(addr) = local_adb_server_addr(port_env.as_deref(), socket_env.as_deref()) else {
+        return;
+    };
+    if TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok() {
+        return;
+    }
+
+    let ps_cmd = if addr.port() == DEFAULT_ADB_SERVER_PORT {
+        "Start-Process -FilePath $env:PHONE_CLI_ADB_START -ArgumentList 'start-server' -WindowStyle Hidden"
+    } else {
+        "Start-Process -FilePath $env:PHONE_CLI_ADB_START -ArgumentList @('-P', $env:PHONE_CLI_ADB_PORT, 'start-server') -WindowStyle Hidden"
+    };
+    let started = Command::new(windows_powershell_path())
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps_cmd])
+        .env("PHONE_CLI_ADB_START", cmd.get_program())
+        .env("PHONE_CLI_ADB_PORT", addr.port().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    if !matches!(started, Ok(status) if status.success()) {
+        return;
+    }
+
+    let deadline = Instant::now() + START_TIMEOUT;
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn run_command_with_timeout(
     cmd: &mut Command,
     label: &str,
     timeout: Duration,
 ) -> Result<Output, AdbError> {
+    #[cfg(windows)]
+    ensure_windows_adb_server(cmd);
+
     let mut child = {
         #[cfg(all(test, unix))]
         let _spawn_guard = STUB_ADB_EXEC_LOCK
@@ -6787,5 +6926,77 @@ exit 0"#,
         assert!(msg.contains("rejected `input keycombination`"), "{msg}");
         assert!(msg.contains("API 34"), "{msg}");
         assert!(!msg.contains("Android 13 (API 33) or newer"), "{msg}");
+    }
+
+    #[test]
+    fn windows_adb_prestart_helpers_guard_paths_ports_and_flags() {
+        fn args<'a>(items: &[&'a str]) -> Vec<&'a OsStr> {
+            items.iter().map(|s| OsStr::new(*s)).collect()
+        }
+
+        assert!(is_adb_executable_path(OsStr::new("adb")));
+        assert!(is_adb_executable_path(OsStr::new("adb.exe")));
+        assert!(is_adb_executable_path(OsStr::new(
+            r"C:\Users\dev\AppData\Local\Android\Sdk\platform-tools\ADB.EXE"
+        )));
+        assert!(!is_adb_executable_path(OsStr::new("stub-adb.cmd")));
+        assert!(!is_adb_executable_path(OsStr::new("adb-wrapper.exe")));
+
+        assert_eq!(
+            local_adb_server_addr(None, None),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5037)))
+        );
+        assert_eq!(
+            local_adb_server_addr(Some("5038"), None),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5038)))
+        );
+        assert_eq!(local_adb_server_addr(Some("0"), None), None);
+        assert_eq!(local_adb_server_addr(Some("not-a-port"), None), None);
+        assert_eq!(
+            local_adb_server_addr(Some("5038"), Some("tcp:127.0.0.1:5040")),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5040)))
+        );
+        assert_eq!(
+            local_adb_server_addr(None, Some("tcp:localhost:5041")),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5041)))
+        );
+        assert_eq!(local_adb_server_addr(None, Some("tcp:10.0.0.2:5037")), None);
+        assert_eq!(
+            local_adb_server_addr(None, Some("localfilesystem:/tmp/adb")),
+            None
+        );
+
+        assert!(should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["devices", "-l"])
+        ));
+        assert!(should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-s", "SERIAL123", "shell", "echo", "hi"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["version"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["kill-server"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-P", "5040", "devices"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-H", "192.168.1.5", "devices"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-L", "tcp:127.0.0.1:5040", "devices"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("stub-adb.cmd"),
+            args(&["devices", "-l"])
+        ));
     }
 }
