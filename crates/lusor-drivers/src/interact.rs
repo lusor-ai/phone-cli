@@ -112,6 +112,18 @@ impl InteractElement {
         is_picker_wheel(&self.class)
     }
 
+    /// Returns `true` when this element is a text entry field, whose `text` is what was typed
+    /// into it and not a label (Android `EditText`, iOS and macOS text, secure and search fields).
+    #[must_use]
+    pub fn is_text_entry(&self) -> bool {
+        let lower = self.class.to_ascii_lowercase();
+        lower.contains("edittext")
+            || lower.contains("textfield")
+            || lower.contains("searchfield")
+            || lower.contains("textarea")
+            || lower.contains("textinput")
+    }
+
     /// Returns `true` when this element behaves as a slider or seekbar.
     #[must_use]
     pub fn is_slider(&self) -> bool {
@@ -1931,6 +1943,41 @@ fn is_snapshot_continuous(
     }
 }
 
+/// What the caller does with a resolved selector. Used only to break a tie between a text entry
+/// field and the other elements that carry the same words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectorIntent {
+    /// `tap` and `long-tap`: the caller wants the control or label, not the field.
+    Activate,
+    /// `type` with a selector: the caller wants the field.
+    Fill,
+}
+
+/// Breaks a `text` or `desc` selector tie when the matches mix text entry fields with other
+/// elements.
+///
+/// A search box holds the query that was just typed, so `tap --text "Language"` after typing
+/// "language" matches both the box and the result row. For [`SelectorIntent::Activate`] the single
+/// match that is not a text entry field wins, and for [`SelectorIntent::Fill`] the single text
+/// entry field wins. Returns `None`, leaving the match ambiguous, when the matches are all of one
+/// kind or more than one candidate remains.
+fn break_text_entry_tie<'a>(
+    matches: &[&'a InteractElement],
+    selector: &Selector,
+    intent: SelectorIntent,
+) -> Option<&'a InteractElement> {
+    if selector.kind == SelectorKind::Res {
+        return None;
+    }
+    let want_text_entry = intent == SelectorIntent::Fill;
+    let mut wanted = matches
+        .iter()
+        .copied()
+        .filter(|el| el.is_text_entry() == want_text_entry);
+    let first = wanted.next()?;
+    wanted.next().is_none().then_some(first)
+}
+
 /// Matches elements in `elements` against a 0-based declarative [`Selector`].
 #[must_use]
 pub fn match_elements<'a>(
@@ -2181,6 +2228,14 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// or [`InteractError::AmbiguousMatch`] for selectors, or [`InteractError::InvalidFrame`] when
     /// the matched element lacks usable bounds.
     pub fn resolve_target(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
+        self.resolve_target_for(target, SelectorIntent::Activate)
+    }
+
+    fn resolve_target_for(
+        &mut self,
+        target: &Target,
+        intent: SelectorIntent,
+    ) -> Result<ResolvedTarget, InteractError> {
         match target {
             Target::Coords(point) => {
                 if point.x < 0 || point.y < 0 {
@@ -2196,7 +2251,7 @@ impl<B: InteractBackend> InteractEngine<B> {
                 })
             }
             Target::Ref { r#ref, seq } => self.resolve_ref(r#ref, *seq),
-            Target::Selector(selector) => self.resolve_selector(selector),
+            Target::Selector(selector) => self.resolve_selector(selector, intent),
         }
     }
 
@@ -2305,7 +2360,11 @@ impl<B: InteractBackend> InteractEngine<B> {
         })
     }
 
-    fn resolve_selector(&mut self, selector: &Selector) -> Result<ResolvedTarget, InteractError> {
+    fn resolve_selector(
+        &mut self,
+        selector: &Selector,
+        intent: SelectorIntent,
+    ) -> Result<ResolvedTarget, InteractError> {
         // INVARIANT: declarative selectors never resolve against a cross-turn restored snapshot.
         if self.active_snapshot.is_none() || self.restored_unverified {
             let platform = self.backend.platform();
@@ -2342,12 +2401,15 @@ impl<B: InteractBackend> InteractEngine<B> {
             match matches.len() {
                 0 => return Err(selector_not_found_error(selector, 0)),
                 1 => matches[0],
-                count => {
-                    return Err(InteractError::AmbiguousMatch {
-                        selector: format!("{}=\"{}\"", selector.kind.as_str(), selector.value),
-                        count,
-                    });
-                }
+                count => match break_text_entry_tie(&matches, selector, intent) {
+                    Some(picked) => picked,
+                    None => {
+                        return Err(InteractError::AmbiguousMatch {
+                            selector: format!("{}=\"{}\"", selector.kind.as_str(), selector.value),
+                            count,
+                        });
+                    }
+                },
             }
         };
 
@@ -2437,7 +2499,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         clear: bool,
     ) -> Result<FillDispatch, InteractError> {
         validate_engine_text(text, "fill")?;
-        let resolved = self.resolve_target(target)?;
+        let resolved = self.resolve_target_for(target, SelectorIntent::Fill)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         self.invalidate();
 
@@ -2479,7 +2541,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         clear: bool,
     ) -> Result<FillDispatch, InteractError> {
         validate_engine_text(text, "fill")?;
-        let mut resolved = self.resolve_target(target)?;
+        let mut resolved = self.resolve_target_for(target, SelectorIntent::Fill)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
         self.invalidate();
@@ -3086,6 +3148,106 @@ mod tests {
             })
             .expect_err("wait must invalidate refs");
         assert!(matches!(after_wait, InteractError::StaleRef(_)));
+    }
+
+    #[test]
+    fn text_selector_tie_between_a_search_box_and_its_result_follows_the_command() {
+        // Telegram Settings search on Android after typing "language": the box holds the query
+        // and the result row is labeled "Language".
+        let screen = || {
+            vec![
+                sample_el(
+                    "Language",
+                    None,
+                    None,
+                    "android.widget.TextView",
+                    [234, 529, 196, 61],
+                ),
+                sample_el(
+                    "language",
+                    None,
+                    None,
+                    "android.widget.EditText",
+                    [215, 110, 729, 130],
+                ),
+            ]
+        };
+        let selector = Target::Selector(Selector::text("Language"));
+
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, screen()));
+        let tapped = engine.tap(&selector).expect("tap picks the result row");
+        assert_eq!(tapped.point, Point { x: 332, y: 560 });
+
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, screen()));
+        let filled = engine
+            .fill(&selector, "theme", true)
+            .expect("type picks the search box");
+        let FillDispatch::TapAndType { resolved } = filled else {
+            panic!("expected a tap and type dispatch");
+        };
+        assert_eq!(resolved.point, Point { x: 580, y: 175 });
+
+        // `--index` still counts every match, in screen order.
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, screen()));
+        let second = engine
+            .resolve_target(&Target::Selector(Selector::text("Language").with_index(1)))
+            .expect("index 1 is the search box");
+        assert_eq!(second.point, Point { x: 580, y: 175 });
+    }
+
+    #[test]
+    fn text_selector_tie_stays_ambiguous_when_the_command_cannot_decide() {
+        let label = |y: i32| {
+            sample_el(
+                "Language",
+                None,
+                None,
+                "android.widget.TextView",
+                [0, y, 400, 80],
+            )
+        };
+        let field = |y: i32| {
+            sample_el(
+                "language",
+                None,
+                None,
+                "android.widget.EditText",
+                [0, y, 400, 80],
+            )
+        };
+        let selector = Target::Selector(Selector::text("Language"));
+
+        // Two labels and one field: a tap still cannot choose between the labels.
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            vec![label(100), label(200), field(300)],
+        ));
+        assert!(matches!(
+            engine.tap(&selector).expect_err("two labels"),
+            InteractError::AmbiguousMatch { count: 3, .. }
+        ));
+
+        // Two fields and one label: `type` still cannot choose between the fields.
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            vec![label(100), field(200), field(300)],
+        ));
+        assert!(matches!(
+            engine
+                .fill(&selector, "theme", false)
+                .expect_err("two fields"),
+            InteractError::AmbiguousMatch { count: 3, .. }
+        ));
+
+        // Two fields only: nothing to prefer, for a tap or for `type`.
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            vec![field(100), field(200)],
+        ));
+        assert!(matches!(
+            engine.tap(&selector).expect_err("fields only"),
+            InteractError::AmbiguousMatch { count: 2, .. }
+        ));
     }
 
     #[test]
