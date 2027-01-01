@@ -528,6 +528,83 @@ pub(crate) fn parse_formatted_interactivity(screen: &SnapshotScreen) -> Option<V
     parse_formatted_interactivity_for_elements(formatted, &screen.elements)
 }
 
+fn has_non_empty_label(el: &InteractElement) -> bool {
+    el.desc
+        .as_deref()
+        .or(el.text.as_deref())
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+}
+
+/// Returns a bitmask marking unselected sibling controls in a contiguous horizontal tab strip
+/// (for example custom Android `View` tabs where only the active tab carries `selected=true` and
+/// the unselected tabs carry neither `clickable=true` nor `selected=true`).
+fn unselected_sibling_tab_flags(elements: &[InteractElement]) -> Vec<bool> {
+    const ROW_TOLERANCE_PX: i32 = 2;
+    const MAX_TAB_GAP_PX: i32 = 12;
+
+    let mut flags = vec![false; elements.len()];
+    for (anchor_idx, anchor) in elements.iter().enumerate() {
+        if anchor.selected != Some(true)
+            || anchor.disabled == Some(true)
+            || !has_non_empty_label(anchor)
+        {
+            continue;
+        }
+        let [_, ay, aw, ah] = anchor.frame;
+        if aw <= 0 || ah <= 0 {
+            continue;
+        }
+
+        let mut row: Vec<(i32, i32, usize)> = elements
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, el)| {
+                if el.disabled == Some(true) || el.class != anchor.class || !has_non_empty_label(el)
+                {
+                    return None;
+                }
+                let [x, y, w, h] = el.frame;
+                if w <= 0 || h <= 0 {
+                    return None;
+                }
+                if (y - ay).abs() <= ROW_TOLERANCE_PX && (h - ah).abs() <= ROW_TOLERANCE_PX {
+                    Some((x, x.saturating_add(w), idx))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if row.len() < 2 {
+            continue;
+        }
+        row.sort_by_key(|&(x, end, _)| (x, end));
+        let Some(anchor_pos) = row.iter().position(|&(_, _, idx)| idx == anchor_idx) else {
+            continue;
+        };
+
+        let mut left_edge = row[anchor_pos].0;
+        for &(x, end, idx) in row[..anchor_pos].iter().rev() {
+            if left_edge.saturating_sub(end) <= MAX_TAB_GAP_PX {
+                flags[idx] = true;
+                left_edge = left_edge.min(x);
+            } else {
+                break;
+            }
+        }
+        let mut right_edge = row[anchor_pos].1;
+        for &(x, end, idx) in &row[anchor_pos + 1..] {
+            if x.saturating_sub(right_edge) <= MAX_TAB_GAP_PX {
+                flags[idx] = true;
+                right_edge = right_edge.max(end);
+            } else {
+                break;
+            }
+        }
+    }
+    flags
+}
+
 pub(crate) fn is_snapshot_element_interactive(
     el: &InteractElement,
     idx: usize,
@@ -696,6 +773,7 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
     let native_flags = interactive_only
         .then(|| parse_formatted_interactivity(screen))
         .flatten();
+    let tab_flags = interactive_only.then(|| unselected_sibling_tab_flags(&screen.elements));
     let occluders = snapshot_occluders(screen);
 
     let mut shown = 0usize;
@@ -703,7 +781,14 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
         display_elements(screen, interactive_only && native_flags.is_some()).enumerate()
     {
         let el = element.as_ref();
-        if interactive_only && !is_snapshot_element_interactive(el, idx, native_flags.as_deref()) {
+        let is_sibling_tab = tab_flags
+            .as_deref()
+            .and_then(|f| f.get(idx).copied())
+            .unwrap_or(false);
+        if interactive_only
+            && !is_sibling_tab
+            && !is_snapshot_element_interactive(el, idx, native_flags.as_deref())
+        {
             continue;
         }
         let ref_tok = el.r#ref.as_deref().unwrap_or("");
@@ -783,6 +868,7 @@ pub fn format_snapshot_markdown(screen: &SnapshotScreen, interactive_only: bool)
     }
 
     let native_flags = parse_formatted_interactivity(screen);
+    let tab_flags = unselected_sibling_tab_flags(&screen.elements);
     let occluders = snapshot_occluders(screen);
     let mut shown = 0usize;
     let mut last_static_key: Option<String> = None;
@@ -791,7 +877,9 @@ pub fn format_snapshot_markdown(screen: &SnapshotScreen, interactive_only: bool)
         display_elements(screen, interactive_only && native_flags.is_some()).enumerate()
     {
         let el = element.as_ref();
-        let interactive = is_snapshot_element_interactive(el, idx, native_flags.as_deref());
+        let is_sibling_tab = tab_flags.get(idx).copied().unwrap_or(false);
+        let interactive =
+            is_sibling_tab || is_snapshot_element_interactive(el, idx, native_flags.as_deref());
         if interactive_only && !interactive {
             continue;
         }
@@ -961,11 +1049,19 @@ pub fn snapshot_to_json(screen: &SnapshotScreen, interactive_only: bool) -> Valu
     let native_flags = interactive_only
         .then(|| parse_formatted_interactivity(screen))
         .flatten();
+    let tab_flags = interactive_only.then(|| unselected_sibling_tab_flags(&screen.elements));
     let occluders = snapshot_occluders(screen);
     let elements: Vec<Value> = display_elements(screen, interactive_only && native_flags.is_some())
         .enumerate()
         .filter(|(idx, el)| {
-            !interactive_only || is_snapshot_element_interactive(el, *idx, native_flags.as_deref())
+            if !interactive_only {
+                return true;
+            }
+            let is_sibling_tab = tab_flags
+                .as_deref()
+                .and_then(|f| f.get(*idx).copied())
+                .unwrap_or(false);
+            is_sibling_tab || is_snapshot_element_interactive(el, *idx, native_flags.as_deref())
         })
         .map(|(idx, el)| {
             let occluded_by = occluders
@@ -2074,5 +2170,69 @@ mod tests {
         assert!(elems
             .iter()
             .any(|e| e["ref"] == "e5" && e["text"] == "India (IN)"));
+    }
+
+    #[test]
+    fn interactive_snapshot_keeps_unselected_sibling_view_tabs() {
+        let make_tab =
+            |r: &str, desc: &str, frame: [i32; 4], selected: Option<bool>| InteractElement {
+                r#ref: Some(r.to_string()),
+                class: "android.view.View".to_string(),
+                text: None,
+                desc: Some(desc.to_string()),
+                id: None,
+                value: None,
+                frame,
+                clickable: false,
+                checked: None,
+                disabled: None,
+                selected,
+                focused: None,
+                range: None,
+            };
+        let mut disabled_tab = make_tab("e6", "DisabledTab", [1068, 256, 80, 101], None);
+        disabled_tab.disabled = Some(true);
+        let distant_same_row = make_tab("e7", "DistantLabel", [1400, 256, 100, 101], None);
+        let other_row = make_tab("e8", "OtherRow", [32, 600, 200, 101], None);
+
+        let screen = SnapshotScreen {
+            seq: 12,
+            size: Some(ScreenSize {
+                width: 1080,
+                height: 2400,
+            }),
+            app: Some("org.telegram.messenger".to_string()),
+            elements: vec![
+                make_tab("e0", "Chats", [32, 256, 194, 101], Some(true)),
+                make_tab("e1", "Channels", [226, 256, 256, 101], None),
+                make_tab("e2", "Apps", [482, 256, 184, 101], None),
+                make_tab("e3", "Posts", [666, 256, 194, 101], None),
+                make_tab("e4", "Media", [860, 256, 201, 101], None),
+                make_tab("e5", "Downloads", [1061, 256, 7, 101], None),
+                disabled_tab,
+                distant_same_row,
+                other_row,
+            ],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, true);
+        for label in ["Chats", "Channels", "Apps", "Posts", "Media", "Downloads"] {
+            assert!(
+                compact.contains(&format!("view \"{label}\"")),
+                "missing tab {label} in compact: {compact}"
+            );
+        }
+        assert!(!compact.contains("DisabledTab"), "{compact}");
+        assert!(!compact.contains("DistantLabel"), "{compact}");
+        assert!(!compact.contains("OtherRow"), "{compact}");
+
+        let md = format_snapshot_markdown(&screen, true);
+        assert!(md.contains("**[e1]** `view` Channels"), "{md}");
+        assert!(md.contains("**[e5]** `view` Downloads"), "{md}");
+
+        let json_val = snapshot_to_json(&screen, true);
+        let elems = json_val["elements"].as_array().expect("elements array");
+        assert_eq!(elems.len(), 6, "{json_val}");
     }
 }
