@@ -300,6 +300,25 @@ fn parses_all_thirteen_verbs_and_aliases() {
             submit: true,
         })
     );
+    // Text starting with "-" is rejected as an option unless it follows `--`,
+    // and the error says how to type it.
+    let dash = parse_args(&s(&["type", "- item"])).expect_err("dash text without --");
+    assert_eq!(dash.code, "unsupported_option");
+    assert!(dash.hint.as_deref().is_some_and(|h| h.contains("`--`")));
+    assert_eq!(
+        parse_args(&s(&["type", "--ref", "e3", "--", "- item"]))
+            .expect("type -- dash text")
+            .command,
+        Command::Type(TypeSpec {
+            text: "- item".to_string(),
+            target: Some(Target::Ref {
+                r#ref: "e3".to_string(),
+                seq: None,
+            }),
+            clear: false,
+            submit: false,
+        })
+    );
     assert_eq!(
         parse_args(&s(&["swipe", "up", "--ms", "450"]))
             .expect("swipe dir")

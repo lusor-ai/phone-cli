@@ -3235,6 +3235,9 @@ fn parse_type(args: &[String]) -> Result<TypeSpec, CliError> {
             return Err(CliError::bad_request(
                 "unsupported_option",
                 format!("unknown option \"{arg}\" for type"),
+            )
+            .with_hint(
+                "to type text that starts with \"-\" (a list item or a negative number), put any options first, then `--`, then the text: phone type --ref e3 -- \"- item\"",
             ));
         } else {
             positionals.push(args[idx].clone());
