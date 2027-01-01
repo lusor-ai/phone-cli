@@ -3554,33 +3554,142 @@ fn spawn_detached_daemon_process(
             format!("failed to resolve current executable path: {err}"),
         )
     })?;
-    let mut cmd = Command::new(exe);
-    if direct_adb {
-        cmd.arg("--direct-adb");
+
+    // Windows: detach from the caller console and do not inherit pipe handles.
+    // Rust 1.94 Command always sets CreateProcess bInheritHandles=TRUE, so a
+    // direct spawn would keep the caller's stdout/stderr pipes open until the
+    // daemon idle timeout. Start-Process uses ShellExecuteEx and does not
+    // inherit those handles. CREATE_NO_WINDOW is omitted: it is ignored when
+    // combined with DETACHED_PROCESS. CREATE_BREAKAWAY_FROM_JOB is omitted
+    // because it fails when the job object disallows breakaway.
+    #[cfg(windows)]
+    {
+        spawn_windows_detached_daemon(&exe, sock_path, idle_secs, direct_adb, embedded_usbmuxd)?;
+        wait_for_daemon_listen(sock_path, None)
     }
-    if embedded_usbmuxd {
-        cmd.arg("--embedded-usbmuxd");
+
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new(exe);
+        if direct_adb {
+            cmd.arg("--direct-adb");
+        }
+        if embedded_usbmuxd {
+            cmd.arg("--embedded-usbmuxd");
+        }
+        cmd.args(["daemon", "__serve"])
+            .args(["--daemon-sock", &sock_path.to_string_lossy()])
+            .args(["--idle-secs", &idle_secs.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+
+        let mut child = cmd.spawn().map_err(|err| {
+            CliError::runtime(
+                "daemon_start_failed",
+                format!("failed to spawn background daemon: {err}"),
+            )
+        })?;
+        wait_for_daemon_listen(sock_path, Some(&mut child))
     }
-    cmd.args(["daemon", "__serve"])
-        .args(["--daemon-sock", &sock_path.to_string_lossy()])
-        .args(["--idle-secs", &idle_secs.to_string()])
+}
+
+#[cfg(windows)]
+fn windows_powershell_path() -> PathBuf {
+    let system_root = std::env::var_os("SystemRoot")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+/// Starts `phone daemon __serve` on Windows without inheriting the caller console or pipes.
+#[cfg(windows)]
+fn spawn_windows_detached_daemon(
+    exe: &Path,
+    sock_path: &Path,
+    idle_secs: u64,
+    direct_adb: bool,
+    embedded_usbmuxd: bool,
+) -> Result<(), CliError> {
+    use std::os::windows::process::CommandExt;
+
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    // Start-Process launches the daemon through ShellExecuteEx, which does not
+    // copy the caller pipe handles into the long-lived server process.
+    // Pass each argument separately and quote values with spaces so the socket
+    // path survives Start-Process joining.
+    let ps_cmd = r#"
+$daemonArgs = New-Object System.Collections.Generic.List[string]
+if ($env:PHONE_CLI_SPAWN_DIRECT_ADB -eq '1') { [void]$daemonArgs.Add('--direct-adb') }
+if ($env:PHONE_CLI_SPAWN_EMBEDDED_USBMUXD -eq '1') { [void]$daemonArgs.Add('--embedded-usbmuxd') }
+[void]$daemonArgs.Add('daemon')
+[void]$daemonArgs.Add('__serve')
+[void]$daemonArgs.Add('--daemon-sock')
+[void]$daemonArgs.Add($env:PHONE_CLI_SPAWN_SOCK)
+[void]$daemonArgs.Add('--idle-secs')
+[void]$daemonArgs.Add($env:PHONE_CLI_SPAWN_IDLE)
+$quoted = foreach ($item in $daemonArgs) {
+  if ($item -match '[\s"]') { '"' + $item.Replace('"','\"') + '"' } else { $item }
+}
+Start-Process -FilePath $env:PHONE_CLI_SPAWN_EXE -ArgumentList $quoted -WindowStyle Hidden
+"#;
+
+    let status = Command::new(windows_powershell_path())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            ps_cmd,
+        ])
+        .env("PHONE_CLI_SPAWN_EXE", exe)
+        .env("PHONE_CLI_SPAWN_SOCK", sock_path)
+        .env("PHONE_CLI_SPAWN_IDLE", idle_secs.to_string())
+        .env(
+            "PHONE_CLI_SPAWN_DIRECT_ADB",
+            if direct_adb { "1" } else { "0" },
+        )
+        .env(
+            "PHONE_CLI_SPAWN_EMBEDDED_USBMUXD",
+            if embedded_usbmuxd { "1" } else { "0" },
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-
-    let mut child = cmd.spawn().map_err(|err| {
-        CliError::runtime(
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .status()
+        .map_err(|err| {
+            CliError::runtime(
+                "daemon_start_failed",
+                format!("failed to spawn background daemon: {err}"),
+            )
+        })?;
+    if !status.success() {
+        return Err(CliError::runtime(
             "daemon_start_failed",
-            format!("failed to spawn background daemon: {err}"),
-        )
-    })?;
+            format!("failed to spawn background daemon: launcher exited with status {status}"),
+        ));
+    }
+    Ok(())
+}
 
+fn wait_for_daemon_listen(
+    sock_path: &Path,
+    mut child: Option<&mut std::process::Child>,
+) -> Result<(), CliError> {
     let deadline = Instant::now() + STARTUP_WAIT_TIMEOUT;
     while Instant::now() < deadline {
         if let Some(status) = probe_daemon_status(sock_path) {
@@ -3588,14 +3697,16 @@ fn spawn_detached_daemon_process(
                 return Ok(());
             }
         }
-        if let Ok(Some(exit)) = child.try_wait() {
-            if probe_daemon_status(sock_path).is_some() {
-                return Ok(());
+        if let Some(child) = child.as_mut() {
+            if let Ok(Some(exit)) = child.try_wait() {
+                if probe_daemon_status(sock_path).is_some() {
+                    return Ok(());
+                }
+                return Err(CliError::runtime(
+                    "daemon_start_failed",
+                    format!("daemon process exited immediately with status {exit}"),
+                ));
             }
-            return Err(CliError::runtime(
-                "daemon_start_failed",
-                format!("daemon process exited immediately with status {exit}"),
-            ));
         }
         thread::sleep(Duration::from_millis(25));
     }

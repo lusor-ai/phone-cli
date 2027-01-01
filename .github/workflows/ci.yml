@@ -50,6 +50,9 @@ jobs:
       - name: Build Windows x64 release binary
         working-directory: crates
         run: cargo build --release -p phone-cli --bin phone
+      - name: Windows daemon detach regression test
+        working-directory: crates
+        run: cargo test -p phone-cli --test windows_daemon_detach -- --nocapture
       - name: Smoke test phone.exe on Windows 11
         shell: pwsh
         run: |
