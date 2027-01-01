@@ -20724,6 +20724,78 @@ mod daemon_and_android_dex_tests {
 
     #[cfg(unix)]
     #[test]
+    fn local_adb_press_sends_key_chords_only_where_android_supports_them() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let engine_on = |dir: &TempDir, sdk: &str| {
+            let log = dir.path().join("adb.log");
+            let stub = dir.path().join("stub-adb.sh");
+            let script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\ncase \"$*\" in\n  *ro.build.version.sdk*) printf '{sdk}\\n' ;;\nesac\nexit 0\n",
+                log = log.display()
+            );
+            std::fs::write(&stub, script).expect("write stub adb");
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod stub adb");
+            let (transport, sent) =
+                ScriptedDexTransport::new(vec![Ok(r#"{"id":1,"ok":true,"data":{}}"#.to_string())]);
+            let dex = AndroidDexClient::from_transport("emulator-5554".into(), Box::new(transport));
+            let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+            (
+                lusor_drivers::interact::InteractEngine::new(LocalAdbBackend::with_dex(
+                    client, dex,
+                )),
+                log,
+                sent,
+            )
+        };
+        let press = |engine: &mut lusor_drivers::interact::InteractEngine<LocalAdbBackend>,
+                     raw: &str| {
+            let key = crate::cli::normalize_press_key_name(raw).expect("valid key");
+            crate::backend::execute_engine_press(engine, &key)
+        };
+
+        let dir = TempDir::new().expect("tempdir");
+        let (mut engine, log, sent) = engine_on(&dir, "36");
+        press(&mut engine, "Ctrl+Shift+Z").expect("chord on Android 16");
+        press(&mut engine, "ctrl+home").expect("cursor to start");
+        let err = press(&mut engine, "meta+a").expect_err("no cmd key");
+        assert!(err.message.contains("use ctrl"), "{}", err.message);
+        press(&mut engine, "enter").expect("plain keys still use the helper");
+        let calls = std::fs::read_to_string(&log).expect("adb log");
+        assert!(
+            calls.contains("shell input keycombination 113 59 54"),
+            "{calls}"
+        );
+        assert!(
+            calls.contains("shell input keycombination 113 122"),
+            "{calls}"
+        );
+        assert_eq!(
+            sent.lock().expect("dex lock").len(),
+            1,
+            "only enter reaches the helper"
+        );
+
+        for sdk in ["30", "unknown"] {
+            let dir = TempDir::new().expect("tempdir");
+            let (mut engine, log, _) = engine_on(&dir, sdk);
+            let err = press(&mut engine, "ctrl+a").expect_err("no chord support");
+            assert!(
+                err.message.contains("Android 13 (API 33)"),
+                "{}",
+                err.message
+            );
+            let calls = std::fs::read_to_string(&log).expect("adb log");
+            assert!(
+                !calls.contains("keycombination"),
+                "would type a bare letter: {calls}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn local_adb_backend_media_keys_bypass_dex_and_keep_non_media_on_dex() {
         use std::os::unix::fs::PermissionsExt;
 

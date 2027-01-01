@@ -258,6 +258,8 @@ phone scroll up --amount 0.4
 
 Sends a single hardware, keyboard, TV D-pad/media remote, or Wear OS / Watch key.
 
+On local Android devices running Android 13 (API 33) or newer, `press` also sends `ctrl`, `shift`, and `alt` chords through `input keycombination`, such as `ctrl+a`, `ctrl+v`, or `ctrl+shift+z`. In a chord, `home` and `end` move the text cursor. Older Android versions fail with a clear error instead, because they would send the keys without the modifier.
+
 | Canonical key | Accepted aliases | Platform notes |
 | --- | --- | --- |
 | `home` | `home` | iOS, `vphone`, and Android |
@@ -300,6 +302,7 @@ Sends a single hardware, keyboard, TV D-pad/media remote, or Wear OS / Watch key
 ```bash
 phone press home
 phone press back
+phone press ctrl+a
 phone press dpad_right
 phone press dpad_center
 phone press play_pause

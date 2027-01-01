@@ -30,12 +30,13 @@ use curve25519_dalek::scalar::Scalar;
 use lusor_drivers::adb::{
     android_media_session_dispatch_cmd, android_permission_prompt_type_error,
     classify_android_form_factor, clipboard_unsupported_reason, encode_adb_text_args,
-    is_android_permission_prompt, media_session_dispatch_failed, parse_current_display_size,
-    parse_foreground_activity, parse_foreground_package, parse_pm_path_installed,
-    parse_pm_uninstall_succeeded, parse_soft_keyboard_frame, parse_text_input_connected,
-    validate_android_text, validate_open_url, validate_package_name, AdbConnection, AdbDevice,
-    AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
-    ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
+    is_android_permission_prompt, key_chord_unsupported_message, media_session_dispatch_failed,
+    parse_current_display_size, parse_foreground_activity, parse_foreground_package,
+    parse_pm_path_installed, parse_pm_uninstall_succeeded, parse_soft_keyboard_frame,
+    parse_text_input_connected, validate_android_text, validate_open_url, validate_package_name,
+    AdbConnection, AdbDevice, AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND,
+    ANDROID_FOREGROUND_COMMAND, ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND,
+    ASCII_CLIPBOARD_PASTE_MIN_CHARS,
 };
 use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -4371,9 +4372,28 @@ impl DirectAdbSession {
     }
 
     fn ctrl_combination(&mut self, keycode: u32) -> Result<bool, DirectAdbError> {
-        let out = self.shell(&format!(
-            "input keycombination {KEYCODE_CTRL_LEFT} {keycode}"
-        ))?;
+        self.keycombination(&[KEYCODE_CTRL_LEFT, keycode])
+    }
+
+    /// Presses a chord from `parse_android_key_chord` with `input keycombination`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] on Android 12 and older (or an unknown version), where
+    /// `keycombination` is missing or sends the keys without their modifiers, or on shell failure.
+    pub fn key_chord(&mut self, codes: &[u32]) -> Result<(), DirectAdbError> {
+        let sdk = self.android_sdk_level()?;
+        if sdk.is_none_or(|level| level < ANDROID_KEYCOMBINATION_MIN_SDK)
+            || !self.keycombination(codes)?
+        {
+            return Err(DirectAdbError::Protocol(key_chord_unsupported_message(sdk)));
+        }
+        Ok(())
+    }
+
+    fn keycombination(&mut self, codes: &[u32]) -> Result<bool, DirectAdbError> {
+        let codes: Vec<String> = codes.iter().map(u32::to_string).collect();
+        let out = self.shell(&format!("input keycombination {}", codes.join(" ")))?;
         let lower = out.to_ascii_lowercase();
         Ok(!has_android_shell_error(&out)
             && !lower.contains("unknown command")

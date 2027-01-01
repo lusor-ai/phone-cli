@@ -12,8 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use lusor_drivers::adb::{
     android_keycode_for_name, android_keycode_for_press_key, android_media_session_dispatch_cmd,
     android_permission_prompt_type_error, classify_apple_device, find_adb_executable,
-    resolve_adb_program, validate_android_text, validate_open_url, validate_text, AdbClient,
-    AdbConnection, AdbDevice, AdbDeviceState, AdbError, DeviceOs as DriverDeviceOs, FormFactor,
+    parse_android_key_chord, resolve_adb_program, validate_android_text, validate_open_url,
+    validate_text, AdbClient, AdbConnection, AdbDevice, AdbDeviceState, AdbError,
+    DeviceOs as DriverDeviceOs, FormFactor,
 };
 use lusor_drivers::humanize::{
     plan_host_swipe_catch, plan_humanized_swipe, plan_humanized_tap, plan_humanized_type,
@@ -1300,6 +1301,21 @@ impl InteractBackend for LocalAdbBackend {
     }
 
     fn key(&mut self, key: Option<&str>, key_code: Option<u32>) -> Result<(), String> {
+        if let Some(chord) = key
+            .filter(|_| key_code.is_none())
+            .and_then(parse_android_key_chord)
+        {
+            let codes = chord?;
+            return match &self.transport {
+                AdbTransportMode::System(client) => {
+                    client.key_chord(&codes).map_err(|e| e.to_string())
+                }
+                AdbTransportMode::Direct { .. } => self
+                    .ensure_direct_session()?
+                    .key_chord(&codes)
+                    .map_err(|e| e.to_string()),
+            };
+        }
         let code = if let Some(kc) = key_code {
             kc
         } else if let Some(name) = key {
