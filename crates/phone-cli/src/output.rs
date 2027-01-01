@@ -694,6 +694,44 @@ fn unselected_sibling_tab_flags(elements: &[InteractElement]) -> Vec<bool> {
     flags
 }
 
+/// Returns a bitmask marking labeled rows of a list that handles the taps itself, as in an Android
+/// popup menu: neither the rows nor their `TextView` labels report `clickable=true`, so they would
+/// otherwise be filtered out and the menu would show as one unnamed `ListView`. A list with any
+/// interactive descendant is left alone.
+fn list_menu_item_flags(elements: &[InteractElement]) -> Vec<bool> {
+    let mut flags = vec![false; elements.len()];
+    for (list_idx, list) in elements.iter().enumerate() {
+        if !list.class.ends_with("ListView") {
+            continue;
+        }
+        let first = list_idx + 1;
+        let count = elements
+            .iter()
+            .skip(first)
+            .take_while(|child| frame_contains(list.frame, child.frame, 4))
+            .count();
+        let rows = &elements[first..first + count];
+        if rows.iter().any(is_element_interactive) {
+            continue;
+        }
+        for (offset, row) in rows.iter().enumerate() {
+            if row.disabled != Some(true) && has_non_empty_text_or_desc(row) {
+                flags[first + offset] = true;
+            }
+        }
+    }
+    flags
+}
+
+/// Elements the interactive view keeps although they do not look interactive on their own.
+fn context_interactive_flags(elements: &[InteractElement]) -> Vec<bool> {
+    let mut flags = unselected_sibling_tab_flags(elements);
+    for (flag, menu_item) in flags.iter_mut().zip(list_menu_item_flags(elements)) {
+        *flag |= menu_item;
+    }
+    flags
+}
+
 pub(crate) fn is_snapshot_element_interactive(
     el: &InteractElement,
     idx: usize,
@@ -865,7 +903,7 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
     let native_flags = interactive_only
         .then(|| parse_formatted_interactivity(screen))
         .flatten();
-    let tab_flags = interactive_only.then(|| unselected_sibling_tab_flags(&screen.elements));
+    let tab_flags = interactive_only.then(|| context_interactive_flags(&screen.elements));
     let occluders = snapshot_occluders(screen);
 
     let mut shown = 0usize;
@@ -958,7 +996,7 @@ pub fn format_snapshot_markdown(screen: &SnapshotScreen, interactive_only: bool)
     }
 
     let native_flags = parse_formatted_interactivity(screen);
-    let tab_flags = unselected_sibling_tab_flags(&screen.elements);
+    let tab_flags = context_interactive_flags(&screen.elements);
     let occluders = snapshot_occluders(screen);
     let mut shown = 0usize;
     let mut last_static_key: Option<String> = None;
@@ -1137,7 +1175,7 @@ pub fn snapshot_to_json(screen: &SnapshotScreen, interactive_only: bool) -> Valu
     let native_flags = interactive_only
         .then(|| parse_formatted_interactivity(screen))
         .flatten();
-    let tab_flags = interactive_only.then(|| unselected_sibling_tab_flags(&screen.elements));
+    let tab_flags = interactive_only.then(|| context_interactive_flags(&screen.elements));
     let occluders = snapshot_occluders(screen);
     let elements: Vec<Value> = display_elements(screen, interactive_only)
         .enumerate()
@@ -2322,6 +2360,69 @@ mod tests {
         let json_val = snapshot_to_json(&screen, true);
         let elems = json_val["elements"].as_array().expect("elements array");
         assert_eq!(elems.len(), 6, "{json_val}");
+    }
+
+    #[test]
+    fn interactive_snapshot_keeps_popup_list_menu_items() {
+        let el = |r, frame, text, class| make_el(r, frame, text, None, None, class, false);
+        let screen = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.google.android.youtube".to_string()),
+            elements: vec![
+                el("e0", [555, 63, 515, 252], None, "android.widget.ListView"),
+                el(
+                    "e1",
+                    [555, 63, 515, 126],
+                    None,
+                    "android.widget.LinearLayout",
+                ),
+                el(
+                    "e2",
+                    [597, 97, 431, 57],
+                    Some("Search filters"),
+                    "android.widget.TextView",
+                ),
+                el(
+                    "e3",
+                    [555, 189, 515, 126],
+                    None,
+                    "android.widget.LinearLayout",
+                ),
+                el(
+                    "e4",
+                    [597, 223, 431, 57],
+                    Some("Help & feedback"),
+                    "android.widget.TextView",
+                ),
+                el(
+                    "e5",
+                    [40, 600, 300, 60],
+                    Some("Outside the list"),
+                    "android.widget.TextView",
+                ),
+            ],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, true);
+        assert!(
+            compact.contains("[e2] text \"Search filters\""),
+            "{compact}"
+        );
+        assert!(
+            compact.contains("[e4] text \"Help & feedback\""),
+            "{compact}"
+        );
+        assert!(!compact.contains("Outside the list"), "{compact}");
+
+        let md = format_snapshot_markdown(&screen, true);
+        assert!(md.contains("Search filters"), "{md}");
+        let json_val = snapshot_to_json(&screen, true);
+        assert!(
+            json_val.to_string().contains("Help & feedback"),
+            "{json_val}"
+        );
     }
 
     #[test]
