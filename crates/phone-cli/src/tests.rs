@@ -653,6 +653,7 @@ fn cold_type_res_not_found_preserves_session_and_follow_up_bare_type_omits_false
         cloud_task_id: None,
         seq: focused_snap.seq,
         snapshot: Some(focused_snap.clone()),
+        scroll_container: None,
     };
 
     let mut settling_backend = MockBackend::sample_android();
@@ -1044,6 +1045,146 @@ fn cached_container_scroll_still_trims_above_the_keyboard() {
     assert_eq!(engine.backend().reads, 0);
 }
 
+fn snapshot_from_android_xml(xml: &str) -> SnapshotScreen {
+    let raw = lusor_drivers::uiautomator::parse_uiautomator_snapshot(
+        xml,
+        Some(ScreenSize::new(1080, 2400)),
+    );
+    SnapshotScreen {
+        seq: 1,
+        size: raw.size.or(Some(ScreenSize::new(1080, 2400))),
+        app: raw.app,
+        elements: raw.elements,
+        formatted: raw.formatted,
+    }
+}
+
+fn expedia_results_xml() -> &'static str {
+    r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.expedia.bookings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="" resource-id="com.expedia.bookings:id/header" class="android.widget.FrameLayout" package="com.expedia.bookings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,672]">
+      <node index="0" text="Hotels" resource-id="com.expedia.bookings:id/title" class="android.widget.TextView" package="com.expedia.bookings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,80][400,160]" />
+    </node>
+    <node index="1" text="" resource-id="com.expedia.bookings:id/hotel_list" class="androidx.recyclerview.widget.RecyclerView" package="com.expedia.bookings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="true" focused="false" scrollable="true" long-clickable="false" password="false" selected="false" bounds="[0,672][1080,2337]">
+      <node index="0" text="Hotel A" resource-id="" class="android.widget.TextView" package="com.expedia.bookings" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[40,700][1040,900]" />
+    </node>
+  </node>
+</hierarchy>"#
+}
+
+#[test]
+fn scroll_up_with_fullscreen_wrapper_still_starts_inside_the_expedia_list() {
+    let snapshot = snapshot_from_android_xml(expedia_results_xml());
+    assert!(
+        snapshot
+            .elements
+            .iter()
+            .any(|el| el.class.contains("FrameLayout") && el.frame == [0, 0, 1080, 2400]),
+        "fixture must include the unlabeled full-screen root"
+    );
+    let mut engine = engine_with_cached_snapshot(snapshot);
+    let out = execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("scroll up");
+    let (start, end, _) = engine.backend().swipes[0];
+    assert!(
+        start.y >= 672 && end.y >= 672 && start.y <= 2336 && end.y <= 2336,
+        "scroll up stayed on the header: {start:?} to {end:?}"
+    );
+    assert!(end.y > start.y);
+    assert_eq!(out.json["scroll_container"], json!([0, 672, 1080, 1665]));
+    assert_eq!(engine.backend().reads, 0);
+}
+
+fn ebay_results_xml() -> &'static str {
+    r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.ebay.mobile" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="Results" resource-id="com.ebay.mobile:id/search_header" class="android.widget.TextView" package="com.ebay.mobile" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,240]" />
+    <node index="1" text="" resource-id="com.ebay.mobile:id/results" class="androidx.recyclerview.widget.RecyclerView" package="com.ebay.mobile" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="true" focused="false" scrollable="true" long-clickable="false" password="false" selected="false" bounds="[0,240][1080,2280]">
+      <node index="0" text="Camera" resource-id="" class="android.widget.TextView" package="com.ebay.mobile" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[40,280][1040,460]" />
+    </node>
+  </node>
+</hierarchy>"#
+}
+
+fn settings_list_xml() -> &'static str {
+    r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="android:id/content" class="android.widget.FrameLayout" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="Settings" resource-id="com.android.settings:id/header" class="android.widget.TextView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,80][1032,200]" />
+    <node index="1" text="" resource-id="com.android.settings:id/recycler_view" class="androidx.recyclerview.widget.RecyclerView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="true" focused="false" scrollable="true" long-clickable="false" password="false" selected="false" bounds="[0,220][1080,2300]">
+      <node index="0" text="Network &amp; internet" resource-id="android:id/title" class="android.widget.TextView" package="com.android.settings" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[48,260][1032,400]" />
+    </node>
+  </node>
+</hierarchy>"#
+}
+
+fn fullscreen_list_xml() -> &'static str {
+    r#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example.feed" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="false" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="" resource-id="com.example.feed:id/list" class="androidx.recyclerview.widget.RecyclerView" package="com.example.feed" content-desc="" checkable="false" checked="false" clickable="false" enabled="true" focusable="true" focused="false" scrollable="true" long-clickable="false" password="false" selected="false" bounds="[0,0][1080,2400]">
+      <node index="0" text="Row" resource-id="" class="android.widget.TextView" package="com.example.feed" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[40,80][1040,240]" />
+    </node>
+  </node>
+</hierarchy>"#
+}
+
+fn assert_vertical_scroll_inside(start: Point, end: Point, top: i32, bottom: i32) {
+    assert!(
+        start.y >= top && end.y >= top && start.y <= bottom && end.y <= bottom,
+        "scroll left the list: {start:?} to {end:?}"
+    );
+}
+
+#[test]
+fn scroll_down_with_fullscreen_wrapper_stays_inside_the_expedia_list() {
+    let mut engine = engine_with_cached_snapshot(snapshot_from_android_xml(expedia_results_xml()));
+    execute_engine_scroll(&mut engine, Direction::Down, 0.6).expect("scroll down");
+    let (start, end, _) = engine.backend().swipes[0];
+    assert_vertical_scroll_inside(start, end, 672, 2336);
+    assert!(start.y > end.y);
+    assert_eq!(engine.backend().reads, 0);
+}
+
+#[test]
+fn second_scroll_without_snapshot_reuses_the_expedia_list_bounds() {
+    let mut engine = engine_with_cached_snapshot(snapshot_from_android_xml(expedia_results_xml()));
+    execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("first scroll");
+    assert!(engine.active_snapshot().is_none());
+    let first = engine.backend().swipes[0];
+    let out = execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("second scroll");
+    let (start, end, _) = engine.backend().swipes[1];
+    assert_eq!((start, end), (first.0, first.1));
+    assert_vertical_scroll_inside(start, end, 672, 2336);
+    assert_eq!(out.json["scroll_container"], json!([0, 672, 1080, 1665]));
+    assert_eq!(engine.backend().reads, 0);
+}
+
+#[test]
+fn ebay_and_settings_lists_keep_working_with_a_fullscreen_wrapper() {
+    for xml in [ebay_results_xml(), settings_list_xml()] {
+        for direction in [Direction::Up, Direction::Down] {
+            let mut engine = engine_with_cached_snapshot(snapshot_from_android_xml(xml));
+            execute_engine_scroll(&mut engine, direction, 0.6).expect("scroll");
+            let (start, end, _) = engine.backend().swipes[0];
+            let (planned_start, planned_end) =
+                scroll_points_for_direction(direction, ScreenSize::new(1080, 2400), 0.6);
+            assert_eq!((start, end), (planned_start, planned_end));
+            assert_eq!(engine.backend().reads, 0);
+        }
+    }
+}
+
+#[test]
+fn fullscreen_list_under_a_wrapper_keeps_default_scroll_points() {
+    let mut engine = engine_with_cached_snapshot(snapshot_from_android_xml(fullscreen_list_xml()));
+    let out = execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("scroll");
+    let (start, end) = scroll_points_for_direction(Direction::Up, ScreenSize::new(1080, 2400), 0.6);
+    assert_eq!(engine.backend().swipes, vec![(start, end, 350)]);
+    assert!(out.json.get("scroll_container").is_none());
+}
+
 #[test]
 fn horizontal_scroll_clamps_into_a_cached_side_list() {
     let snapshot = SnapshotScreen {
@@ -1176,6 +1317,7 @@ fn session_persistence_and_locking_work_atomically() {
         cloud_task_id: None,
         seq: 4,
         snapshot: None,
+        scroll_container: None,
     };
     save_session(tmp.path(), &session).expect("save");
     let loaded = load_session_optional(tmp.path(), &key)
@@ -1354,6 +1496,7 @@ fn saved_session_keeps_clickable_edge_row_in_ref_continuity_check() {
         cloud_task_id: None,
         seq: 1,
         snapshot: Some(turn1.state().expect("turn1 state")),
+        scroll_container: None,
     };
     let tmp = tempfile::tempdir().expect("tempdir");
     save_session(tmp.path(), &session).expect("save");
@@ -24830,6 +24973,7 @@ fn macos_host_gating_and_phone_auto_selection_isolation() {
         cloud_task_id: None,
         seq: 2,
         snapshot: None,
+        scroll_container: None,
     };
     save_session(tmp.path(), &sess).expect("save macos session");
     let loaded = load_session_optional(tmp.path(), &key)

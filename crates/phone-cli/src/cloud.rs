@@ -902,6 +902,7 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            scroll_container: None,
         },
     };
 
@@ -1651,6 +1652,7 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            scroll_container: None,
         },
     };
 
@@ -1665,6 +1667,7 @@ where
     );
     let mut engine = InteractEngine::new(backend);
     engine.restore_persisted(session.seq, session.snapshot.clone());
+    engine.set_last_scroll_container(session.scroll_container);
 
     let mut result = f(&mut engine, &mut session);
 
@@ -1683,6 +1686,7 @@ where
     } else {
         None
     };
+    session.scroll_container = engine.last_scroll_container();
 
     if let Err(err) = &result {
         if err.code == "driver_error" {

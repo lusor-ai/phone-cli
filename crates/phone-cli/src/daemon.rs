@@ -2847,6 +2847,7 @@ fn run_warm_session_actor(
                     .is_some_and(snapshot_has_vision_elements);
                 engine.backend_mut().set_hybrid_vision(restore_hybrid);
                 engine.restore_persisted(disk.seq, disk.snapshot);
+                engine.set_last_scroll_container(disk.scroll_container);
             } else {
                 engine.restore_persisted(disk.seq, None);
             }
@@ -3014,6 +3015,7 @@ fn run_warm_session_actor(
                 cloud_task_id: None,
                 seq: session.engine.seq(),
                 snapshot: session.engine.active_snapshot().cloned(),
+                scroll_container: session.engine.last_scroll_container(),
             };
             match save_session(&state.sessions_dir, &persisted) {
                 Ok(()) => response,

@@ -646,25 +646,41 @@ fn swipe_safe_inclusive_rect(screen: ScreenSize) -> Option<InclusiveRect> {
     Some((min_x, min_y, max_x, max_y))
 }
 
+fn class_is_scroll_or_list_container(class: &str) -> bool {
+    let lower = class.to_ascii_lowercase();
+    lower.contains("scrollview")
+        || lower.contains("recyclerview")
+        || lower.contains("listview")
+        || lower.contains("gridview")
+        || lower.contains("viewpager")
+        || lower.contains("webview")
+}
+
 fn element_is_scroll_container(
     el: &InteractElement,
     idx: usize,
-    screen: &SnapshotScreen,
     chrome_flags: Option<&[(bool, bool)]>,
 ) -> bool {
     let flagged = chrome_flags
         .and_then(|flags| flags.get(idx).copied())
         .is_some_and(|(scrollable, _)| scrollable);
-    flagged || crate::map::is_scroll_or_page_container(el, screen)
+    flagged || class_is_scroll_or_list_container(&el.class)
 }
 
-/// Largest visible scrollable whose on-screen bounds overlap the screen center band.
+fn frame_strictly_contains(outer: Frame, inner: Frame) -> bool {
+    crate::map::frame_contains(outer, inner) && outer != inner
+}
+
+/// Innermost visible scrollable whose on-screen bounds overlap the screen center band.
+///
+/// A full-screen wrapper is dropped when a real inner list is also a candidate, so the
+/// default gesture is clamped into the list rather than left on a fixed header.
 fn best_cached_scroll_container(screen: &SnapshotScreen, size: ScreenSize) -> Option<Frame> {
     let chrome_flags = crate::map::parse_formatted_chrome_flags(screen);
     let center_band = screen_center_band(size)?;
-    let mut best: Option<(i64, Frame)> = None;
+    let mut candidates: Vec<(i64, Frame)> = Vec::new();
     for (idx, el) in screen.elements.iter().enumerate() {
-        if !element_is_scroll_container(el, idx, screen, chrome_flags.as_deref()) {
+        if !element_is_scroll_container(el, idx, chrome_flags.as_deref()) {
             continue;
         }
         let Some(visible) = visible_frame_on_screen(el.frame, size) else {
@@ -676,13 +692,21 @@ fn best_cached_scroll_container(screen: &SnapshotScreen, size: ScreenSize) -> Op
         if intersect_inclusive(visible_rect, center_band).is_none() {
             continue;
         }
-        let area = inclusive_area(visible_rect);
-        match best {
-            Some((best_area, _)) if area <= best_area => {}
-            _ => best = Some((area, visible)),
-        }
+        candidates.push((inclusive_area(visible_rect), visible));
     }
-    best.map(|(_, frame)| frame)
+    let inner: Vec<(i64, Frame)> = candidates
+        .iter()
+        .copied()
+        .filter(|(_, frame)| {
+            !candidates
+                .iter()
+                .any(|(_, other)| frame_strictly_contains(*frame, *other))
+        })
+        .collect();
+    let pool = if inner.is_empty() { candidates } else { inner };
+    pool.into_iter()
+        .max_by_key(|(area, _)| *area)
+        .map(|(_, frame)| frame)
 }
 
 fn scroll_travel_keeps_direction(direction: Direction, start: Point, end: Point) -> bool {
@@ -4903,6 +4927,7 @@ where
                     cloud_task_id: None,
                     seq: existing.seq,
                     snapshot: None,
+                    scroll_container: None,
                 }
             }
         }
@@ -4915,6 +4940,7 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            scroll_container: None,
         },
     };
 
@@ -4952,6 +4978,7 @@ where
 
     let mut engine = InteractEngine::new(backend);
     engine.restore_persisted(session.seq, session.snapshot.clone());
+    engine.set_last_scroll_container(session.scroll_container);
 
     let result = f(&mut engine, &mut session);
 
@@ -4978,6 +5005,7 @@ pub(crate) fn sync_session_after_turn<B: InteractBackend>(
     }
     session.seq = engine.seq();
     session.snapshot = engine.take_active_snapshot();
+    session.scroll_container = engine.last_scroll_container();
     true
 }
 
@@ -6279,15 +6307,18 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
     let screen = gesture_screen_size(engine);
     let (mut start, mut end) = scroll_points_for_direction(direction, screen, amount);
     let mut scroll_container = None;
-    if let Some(snapshot) = engine.active_snapshot() {
-        if let Some(container) = best_cached_scroll_container(snapshot, screen) {
-            if let Some((clamped_start, clamped_end)) =
-                clamp_scroll_points_to_container(direction, start, end, container, screen)
-            {
-                start = clamped_start;
-                end = clamped_end;
-                scroll_container = Some(container);
-            }
+    let remembered = engine.last_scroll_container();
+    let container = engine
+        .active_snapshot()
+        .and_then(|snapshot| best_cached_scroll_container(snapshot, screen))
+        .or(remembered);
+    if let Some(container) = container {
+        if let Some((clamped_start, clamped_end)) =
+            clamp_scroll_points_to_container(direction, start, end, container, screen)
+        {
+            start = clamped_start;
+            end = clamped_end;
+            scroll_container = Some(container);
         }
     }
     if let Some(keyboard) = engine.backend_mut().soft_keyboard_frame() {
@@ -6314,6 +6345,7 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
             .map_err(map_interact_error)?;
         (start, end, None)
     };
+    engine.set_last_scroll_container(container);
     let mut payload = json!({
         "action": "scroll",
         "direction": direction.as_str(),

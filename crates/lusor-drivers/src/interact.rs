@@ -2326,6 +2326,7 @@ pub struct InteractEngine<B: InteractBackend> {
     seq: u64,
     active_snapshot: Option<SnapshotScreen>,
     restored_unverified: bool,
+    last_scroll_container: Option<Frame>,
 }
 
 /// Snapshot state saved before a turn whose result has not been returned to a caller.
@@ -2333,6 +2334,7 @@ pub struct InteractEngine<B: InteractBackend> {
 pub struct InteractCheckpoint {
     seq: u64,
     snapshot: Option<SnapshotScreen>,
+    last_scroll_container: Option<Frame>,
 }
 
 impl<B: InteractBackend> InteractEngine<B> {
@@ -2344,6 +2346,7 @@ impl<B: InteractBackend> InteractEngine<B> {
             seq: 0,
             active_snapshot: None,
             restored_unverified: false,
+            last_scroll_container: None,
         }
     }
 
@@ -2376,6 +2379,17 @@ impl<B: InteractBackend> InteractEngine<B> {
         self.active_snapshot.as_ref()
     }
 
+    /// Bounds of the list used by the last scroll, kept until another action or screen read.
+    #[must_use]
+    pub const fn last_scroll_container(&self) -> Option<Frame> {
+        self.last_scroll_container
+    }
+
+    /// Remembers the list a scroll used so the next scroll can start inside it.
+    pub fn set_last_scroll_container(&mut self, container: Option<Frame>) {
+        self.last_scroll_container = container;
+    }
+
     /// Moves the currently active stamped snapshot out of the engine without cloning.
     pub fn take_active_snapshot(&mut self) -> Option<SnapshotScreen> {
         self.restored_unverified = false;
@@ -2404,6 +2418,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         InteractCheckpoint {
             seq: self.seq,
             snapshot: self.active_snapshot.clone(),
+            last_scroll_container: self.last_scroll_container,
         }
     }
 
@@ -2416,6 +2431,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     pub fn restore_checkpoint(&mut self, checkpoint: InteractCheckpoint) {
         self.seq = checkpoint.seq;
         self.active_snapshot = checkpoint.snapshot;
+        self.last_scroll_container = checkpoint.last_scroll_container;
         self.restored_unverified = self.active_snapshot.is_some();
     }
 
@@ -2431,6 +2447,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     pub fn invalidate(&mut self) {
         self.active_snapshot = None;
         self.restored_unverified = false;
+        self.last_scroll_container = None;
     }
 
     fn adopt_raw_screen(&mut self, raw: RawScreen) -> &SnapshotScreen {
@@ -2445,6 +2462,7 @@ impl<B: InteractBackend> InteractEngine<B> {
             })
             .collect();
         self.restored_unverified = false;
+        self.last_scroll_container = None;
         self.active_snapshot.insert(SnapshotScreen {
             seq: self.seq,
             size: raw.size,

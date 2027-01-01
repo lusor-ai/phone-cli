@@ -45,6 +45,9 @@ pub struct PersistedSession {
     /// Last active snapshot when still valid across turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotScreen>,
+    /// Last list bounds used by `phone scroll`, kept for one follow-up scroll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_container: Option<[i32; 4]>,
 }
 
 /// On-disk form of a [`PersistedSession`].
