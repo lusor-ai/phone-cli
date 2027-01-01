@@ -1611,7 +1611,9 @@ impl InteractBackend for MacosBackend {
     }
 
     fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
-        validate_text(text).map_err(|e| e.to_string())?;
+        if !(text.is_empty() && clear) {
+            validate_text(text).map_err(|e| e.to_string())?;
+        }
         let _ = self.call_action(&json!({
             "cmd": "type",
             "text": text,

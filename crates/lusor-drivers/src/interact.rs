@@ -1298,6 +1298,12 @@ pub trait InteractBackend {
     fn type_text_humanized(&mut self, text: &str, clear: bool) -> Result<(), String> {
         let mut rng = HumanizeRng::from_entropy();
         let steps = plan_humanized_type(text, &mut rng);
+        if steps.is_empty() {
+            if clear {
+                return self.type_text(text, true);
+            }
+            return Ok(());
+        }
         for (idx, step) in steps.iter().enumerate() {
             if step.delay_before_ms > 0 {
                 thread::sleep(Duration::from_millis(u64::from(step.delay_before_ms)));
@@ -1579,8 +1585,11 @@ pub fn fold_turkish_i(normalized: &str) -> String {
     normalized.replace("i\u{307}", "i").replace('ı', "i")
 }
 
-fn validate_engine_text(text: &str, verb: &str) -> Result<(), InteractError> {
+fn validate_engine_type_text(text: &str, verb: &str, clear: bool) -> Result<(), InteractError> {
     if text.is_empty() {
+        if clear {
+            return Ok(());
+        }
         return Err(InteractError::InvalidTarget(format!(
             "{verb} text must not be empty"
         )));
@@ -2752,8 +2761,9 @@ impl<B: InteractBackend> InteractEngine<B> {
 
     /// Fills `target` with `text`.
     ///
-    /// Validates `text` (non-empty, no NUL bytes, within [`MAX_TEXT_CHARS`]) before resolving
-    /// or tapping any element. On iOS (`Platform::Ios`), `PickerWheel` elements dispatch
+    /// Validates `text` (non-empty unless `clear` is set, no NUL bytes, within
+    /// [`MAX_TEXT_CHARS`]) before resolving or tapping any element. On iOS
+    /// (`Platform::Ios`), `PickerWheel` elements dispatch
     /// `set_value` without tapping; on Android (`Platform::Android`), `PickerWheel` never
     /// calls `set_value` and always focuses via tap before typing.
     ///
@@ -2766,7 +2776,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         text: &str,
         clear: bool,
     ) -> Result<FillDispatch, InteractError> {
-        validate_engine_text(text, "fill")?;
+        validate_engine_type_text(text, "fill", clear)?;
         let resolved = self.resolve_target(target)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         let opens_field = self.may_open_another_field(&resolved);
@@ -2812,7 +2822,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         text: &str,
         clear: bool,
     ) -> Result<FillDispatch, InteractError> {
-        validate_engine_text(text, "fill")?;
+        validate_engine_type_text(text, "fill", clear)?;
         let mut resolved = self.resolve_target(target)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
@@ -2933,7 +2943,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// Returns [`InteractError::InvalidTarget`] on invalid text or [`InteractError::Driver`]
     /// if the backend refuses untargeted typing or fails to send text.
     pub fn type_text(&mut self, text: &str, clear: bool) -> Result<(), InteractError> {
-        validate_engine_text(text, "type")?;
+        validate_engine_type_text(text, "type", clear)?;
         self.backend
             .check_untargeted_type()
             .map_err(InteractError::Driver)?;
@@ -2953,7 +2963,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// Returns [`InteractError::InvalidTarget`] on invalid text or [`InteractError::Driver`]
     /// if the backend refuses untargeted typing or fails to send text.
     pub fn type_text_humanized(&mut self, text: &str, clear: bool) -> Result<(), InteractError> {
-        validate_engine_text(text, "type")?;
+        validate_engine_type_text(text, "type", clear)?;
         self.backend
             .check_untargeted_type()
             .map_err(InteractError::Driver)?;

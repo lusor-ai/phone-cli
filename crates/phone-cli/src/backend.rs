@@ -695,6 +695,17 @@ impl LocalAdbBackend {
         matches!(self.transport, AdbTransportMode::Direct { .. })
     }
 
+    fn clear_focused_field(&mut self) -> Result<(), String> {
+        if self.is_direct_adb() {
+            let sess = self.ensure_direct_session()?;
+            return sess.clear_focused().map_err(|e| e.to_string());
+        }
+        let AdbTransportMode::System(client) = &self.transport else {
+            return Err("missing Android client".to_string());
+        };
+        client.clear_focused().map_err(|e| e.to_string())
+    }
+
     pub(crate) fn driver_name(&self) -> &'static str {
         if self.dex.is_some() {
             "android-dex"
@@ -1044,6 +1055,12 @@ impl InteractBackend for LocalAdbBackend {
     }
 
     fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
+        if text.is_empty() {
+            if !clear {
+                validate_android_text(text).map_err(|e| e.to_string())?;
+            }
+            return self.clear_focused_field();
+        }
         validate_android_text(text).map_err(|e| e.to_string())?;
         if text.encode_utf16().count() <= MAX_DEX_TYPE_CHARS {
             if let Some(dex) = self.ensure_dex() {
@@ -1080,6 +1097,9 @@ impl InteractBackend for LocalAdbBackend {
     }
 
     fn type_text_humanized(&mut self, text: &str, clear: bool) -> Result<(), String> {
+        if text.is_empty() {
+            return self.type_text(text, clear);
+        }
         validate_android_text(text).map_err(|e| e.to_string())?;
         if text.encode_utf16().count() <= MAX_DEX_HUMANIZED_TYPE_CHARS {
             if let Some(dex) = self.ensure_dex() {
@@ -1496,6 +1516,12 @@ impl InteractBackend for LocalIosBackend {
     }
 
     fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
+        if text.is_empty() {
+            if !clear {
+                validate_text(text).map_err(|e| e.to_string())?;
+            }
+            return self.inner.type_text(self.device.as_deref(), text, true);
+        }
         validate_text(text).map_err(|e| e.to_string())?;
         self.inner.type_text(self.device.as_deref(), text, clear)
     }
@@ -5869,11 +5895,13 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     spec: &TypeSpec,
     humanize: bool,
 ) -> Result<(CommandOutput, Option<Point>), CliError> {
-    let validation = match engine.platform() {
-        Platform::Android => validate_android_text(&spec.text),
-        Platform::Ios => validate_text(&spec.text),
-    };
-    validation.map_err(|err| CliError::bad_request("bad_request", err.to_string()))?;
+    if !(spec.text.is_empty() && spec.clear) {
+        let validation = match engine.platform() {
+            Platform::Android => validate_android_text(&spec.text),
+            Platform::Ios => validate_text(&spec.text),
+        };
+        validation.map_err(|err| CliError::bad_request("bad_request", err.to_string()))?;
+    }
     let mut target_ref: Option<String> = None;
     let mut target_label: Option<String> = None;
     let mut target_point: Option<Point> = None;

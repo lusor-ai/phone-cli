@@ -575,3 +575,112 @@ fn wrapper_backends_forward_check_untargeted_type_for_cli_daemon_and_live() {
     assert_eq!(after_log.matches("dumpsys").count(), before_count);
     assert!(after_log.contains("input text hello"));
 }
+
+#[cfg(unix)]
+fn write_clear_stub_adb(dir: &Path, log_path: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script_path = dir.join("adb-clear-stub");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--probe" ]; then
+  exit 0
+fi
+printf '%s\n' "$*" >> "{log}"
+case "$*" in
+  *"exec-out uiautomator dump --windows /dev/tty"*)
+    printf '%s' '{xml}'
+    exit 0
+    ;;
+  *"shell wm size"*)
+    printf 'Physical size: 1080x2400\n'
+    exit 0
+    ;;
+  *"shell getprop ro.build.version.sdk"*)
+    printf '34\n'
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+"#,
+        log = log_path.display(),
+        xml = TEST_UI_XML,
+    );
+    fs::write(&script_path, script).expect("write stub adb");
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    for _ in 0..50 {
+        match std::process::Command::new(&script_path)
+            .arg("--probe")
+            .status()
+        {
+            Ok(st) if st.success() => break,
+            Err(err) if err.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            other => panic!("probe stub adb failed: {other:?}"),
+        }
+    }
+    script_path
+}
+
+#[cfg(unix)]
+fn assert_clear_only_adb_log(log: &str) {
+    assert!(
+        log.contains("input keycombination 113 29") || log.contains("input keyevent 67"),
+        "clear-only type must clear the focused field: {log}"
+    );
+    assert!(
+        !log.contains("input text"),
+        "clear-only type must not send text: {log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stub_adb_type_clear_only_sends_no_text() {
+    let tmp = tempdir().expect("tempdir");
+    let log = tmp.path().join("clear.log");
+    let stub = write_clear_stub_adb(tmp.path(), &log);
+    let client = AdbClient::new("emu-1").with_adb_path(stub.display().to_string());
+    let backend = LocalAdbBackend::with_dex_connector(client, || Err(AndroidDexError::NotStaged));
+    let mut engine = InteractEngine::new(backend);
+
+    execute_engine_type(&mut engine, &bare_type_spec("", true, false))
+        .expect("type --clear with empty text");
+    let logged = fs::read_to_string(&log).expect("read adb log");
+    assert_clear_only_adb_log(&logged);
+}
+
+#[cfg(unix)]
+#[test]
+fn stub_adb_type_clear_only_with_ref_sends_no_text() {
+    let tmp = tempdir().expect("tempdir");
+    let log = tmp.path().join("clear-ref.log");
+    let stub = write_clear_stub_adb(tmp.path(), &log);
+    let client = AdbClient::new("emu-1").with_adb_path(stub.display().to_string());
+    let backend = LocalAdbBackend::with_dex_connector(client, || Err(AndroidDexError::NotStaged));
+    let mut engine = InteractEngine::new(backend);
+
+    engine.state().expect("snapshot");
+    execute_engine_type(
+        &mut engine,
+        &TypeSpec {
+            text: String::new(),
+            target: Some(Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(1),
+            }),
+            clear: true,
+            submit: false,
+        },
+    )
+    .expect("type --clear --ref e0");
+    let logged = fs::read_to_string(&log).expect("read adb log");
+    assert!(
+        logged.contains("input tap"),
+        "targeted clear-only type must tap the field: {logged}"
+    );
+    assert_clear_only_adb_log(&logged);
+}

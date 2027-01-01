@@ -301,6 +301,58 @@ fn parses_all_thirteen_verbs_and_aliases() {
         })
     );
     assert_eq!(
+        parse_args(&s(&["type", "--clear"]))
+            .expect("type --clear")
+            .command,
+        Command::Type(TypeSpec {
+            text: String::new(),
+            target: None,
+            clear: true,
+            submit: false,
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&["type", "", "--clear"]))
+            .expect("type empty --clear")
+            .command,
+        Command::Type(TypeSpec {
+            text: String::new(),
+            target: None,
+            clear: true,
+            submit: false,
+        })
+    );
+    assert_eq!(
+        parse_args(&s(&["type", "--clear", "--ref", "e1"]))
+            .expect("type --clear --ref")
+            .command,
+        Command::Type(TypeSpec {
+            text: String::new(),
+            target: Some(Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: None,
+            }),
+            clear: true,
+            submit: false,
+        })
+    );
+    let empty_type = parse_args(&s(&["type", ""])).expect_err("empty type without --clear");
+    assert_eq!(empty_type.code, "bad_request");
+    assert!(
+        empty_type.message.contains("type text must not be empty"),
+        "{}",
+        empty_type.message
+    );
+    let missing_type = parse_args(&s(&["type"])).expect_err("type without text or --clear");
+    assert_eq!(missing_type.code, "bad_request");
+    assert!(
+        missing_type
+            .message
+            .contains("type requires a single <text> argument"),
+        "{}",
+        missing_type.message
+    );
+    assert_eq!(
         parse_args(&s(&["swipe", "up", "--ms", "450"]))
             .expect("swipe dir")
             .command,
@@ -477,6 +529,41 @@ fn generational_ref_tap_and_stale_ref_recovery_flow() {
     assert_eq!(type_out.text, "ok: typed into e2");
     assert_eq!(engine.backend().typed, vec![("wifi".to_string(), true)]);
     assert_eq!(engine.backend().keys, vec!["Enter".to_string()]);
+}
+
+#[test]
+fn type_clear_only_sends_empty_text_with_clear_on_android_and_ios() {
+    for platform in [Platform::Android, Platform::Ios] {
+        let mut backend = MockBackend::sample_android();
+        backend.platform = Some(platform);
+        let mut engine = InteractEngine::new(backend);
+        let _ = execute_engine_snapshot(&mut engine, false).expect("snapshot");
+
+        let out = execute_engine_type(
+            &mut engine,
+            &TypeSpec {
+                text: String::new(),
+                target: None,
+                clear: true,
+                submit: false,
+            },
+        )
+        .expect("clear-only type");
+        assert_eq!(out.exit_code, 0);
+        assert_eq!(engine.backend().typed, vec![(String::new(), true)]);
+
+        let err = execute_engine_type(
+            &mut engine,
+            &TypeSpec {
+                text: String::new(),
+                target: None,
+                clear: false,
+                submit: false,
+            },
+        )
+        .expect_err("empty type without --clear");
+        assert_eq!(err.code, "bad_request");
+    }
 }
 
 #[test]

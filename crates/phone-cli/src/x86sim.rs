@@ -896,12 +896,17 @@ impl InteractBackend for X86simBackend {
     }
 
     fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
-        validate_text(text).map_err(|e| e.to_string())?;
+        if !(text.is_empty() && clear) {
+            validate_text(text).map_err(|e| e.to_string())?;
+        }
         match &self.endpoint {
             X86simEndpoint::Cli(_) => {
                 if clear {
                     self.run_phone_cli(&["key", "cmd+a"], ACTION_TIMEOUT)?;
                     self.run_phone_cli(&["key", "delete"], ACTION_TIMEOUT)?;
+                }
+                if text.is_empty() {
+                    return Ok(());
                 }
                 if text.starts_with('-') {
                     self.run_phone_cli(&["type", "--", text], ACTION_TIMEOUT)?;
@@ -915,7 +920,9 @@ impl InteractBackend for X86simBackend {
                     self.run_rpc("input.key", &json!({ "name": "cmd+a" }), ACTION_TIMEOUT)?;
                     self.run_rpc("input.key", &json!({ "name": "delete" }), ACTION_TIMEOUT)?;
                 }
-                self.run_rpc("input.type", &json!({ "text": text }), ACTION_TIMEOUT)?;
+                if !text.is_empty() {
+                    self.run_rpc("input.type", &json!({ "text": text }), ACTION_TIMEOUT)?;
+                }
                 Ok(())
             }
         }

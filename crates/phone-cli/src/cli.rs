@@ -92,7 +92,7 @@ Commands:
   read [-i] [--read tree|hybrid] [--som]           Read current screen as clean Markdown
   tap <ref|x y|--text|...>             Tap (or --long [--ms <n>]) by snapshot ref, coordinates, or selector
   long-tap <ref|x y|--text|...>        Press and hold by snapshot ref, coordinates, or selector
-  type <text> [options]                Type text into focused field or target element
+  type [text] [options]                Type text into focused field or target element
   swipe <dir|x1 y1 x2 y2>              Swipe by direction or coordinates
   swipe-catch <dir|x1 y1 x2 y2>        Guarded flick swipe followed by a momentum catch stop
   scroll <up|down|left|right>          Scroll the screen by direction and amount
@@ -387,7 +387,7 @@ pub struct LongTapSpec {
 /// Parsed `phone type` specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeSpec {
-    /// Text to type into the field.
+    /// Text to type into the field. Empty when `--clear` is used to clear only.
     pub text: String,
     /// Optional target element to focus/fill (`--ref` or `--text`/`--desc`/`--res`).
     pub target: Option<Target>,
@@ -1865,7 +1865,7 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
         Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
         Some("read") => "Usage: phone read [--interactive|-i] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
         Some("tap" | "long-tap" | "longtap") => "Usage: phone tap <ref> [--seq <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone tap <x> <y> [--long] [--ms <50..10000>] [--humanize]\n       phone tap --text|--desc|--res <val> [--index <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone long-tap <ref|x y|--text|--desc|--res> [--ms <50..10000>]\n",
-        Some("type") => "Usage: phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit] [--humanize]\n",
+        Some("type") => "Usage: phone type [<text>] [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit] [--humanize]\n       Omit <text> or pass \"\" with --clear to clear the field and type nothing.\n",
         Some("swipe") => "Usage: phone swipe <up|down|left|right> [--ms <n>] [--humanize]\n       phone swipe <x1> <y1> <x2> <y2> [--ms <n>] [--humanize]\n",
         Some("swipe-catch" | "swipe_catch") => "Usage: phone swipe-catch <up|down|left|right> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>] [--humanize]\n       phone swipe-catch <x1> <y1> <x2> <y2> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>] [--humanize]\n",
         Some("scroll") => "Usage: phone scroll <up|down|left|right> [--amount <0.05..0.95>] [--humanize]\n",
@@ -3242,14 +3242,17 @@ fn parse_type(args: &[String]) -> Result<TypeSpec, CliError> {
         }
     }
 
-    if positionals.len() != 1 {
-        return Err(CliError::bad_request(
-            "bad_request",
-            "type requires a single <text> argument",
-        ));
-    }
-    let text = positionals.remove(0);
-    if text.is_empty() {
+    let text = match positionals.len() {
+        0 if clear => String::new(),
+        1 => positionals.remove(0),
+        _ => {
+            return Err(CliError::bad_request(
+                "bad_request",
+                "type requires a single <text> argument",
+            ));
+        }
+    };
+    if text.is_empty() && !clear {
         return Err(CliError::bad_request(
             "bad_request",
             "type text must not be empty",

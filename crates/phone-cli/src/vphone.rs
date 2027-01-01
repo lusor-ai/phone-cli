@@ -967,7 +967,9 @@ impl InteractBackend for VphoneBackend {
     }
 
     fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
-        validate_text(text).map_err(|e| e.to_string())?;
+        if !(text.is_empty() && clear) {
+            validate_text(text).map_err(|e| e.to_string())?;
+        }
         if clear {
             self.rpc(
                 "input.key",
@@ -975,7 +977,9 @@ impl InteractBackend for VphoneBackend {
             )?;
             self.rpc("input.key", &json!({ "name": "delete" }))?;
         }
-        self.rpc("input.type", &json!({ "text": text }))?;
+        if !text.is_empty() {
+            self.rpc("input.type", &json!({ "text": text }))?;
+        }
         Ok(())
     }
 

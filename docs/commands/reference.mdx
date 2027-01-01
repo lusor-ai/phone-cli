@@ -194,12 +194,14 @@ Option rules verified by the parser:
 
 ### `phone type`
 
-Types non-empty ASCII or Unicode text into the currently focused field or into a targeted element.
+Types ASCII or Unicode text into the currently focused field or into a targeted element. Empty text is allowed only with `--clear`, which clears the field and types nothing.
 
 ```bash
 phone type "hello world"
 phone type "search query" --ref e7 --seq 12 --clear --submit
 phone type "alice@example.com" --text "Email" --clear
+phone type --clear
+phone type "" --clear --ref e7
 phone type "hello" --desc "Message input" --index 0
 phone type "12345" --res "com.example:id/code"
 ```
@@ -208,7 +210,7 @@ Options:
 
 - `--ref <eN>` and optional `--seq <n>`: Focus and fill a snapshot ref with optional staleness protection.
 - `--text <val>`, `--desc <val>`, or `--res <val>` and optional `--index <n>`: Focus and fill a live 0-based selector.
-- `--clear`: Clear the field before typing.
+- `--clear`: Clear the field before typing. Omit `<text>` or pass `""` to clear the field and type nothing.
 - `--submit`: Send Enter after typing.
 
 Pass at most one target (`--ref`, `--text`, `--desc`, or `--res`). `--seq` requires `--ref`, and `--index` requires `--text`, `--desc`, or `--res`.
