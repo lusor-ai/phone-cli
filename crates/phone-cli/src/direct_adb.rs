@@ -149,6 +149,10 @@ const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PAIR_TIMEOUT: Duration = Duration::from_secs(15);
 const USB_HANDSHAKE_RETRY_SETTLE: Duration = Duration::from_millis(75);
+const UI_DUMP_COMMAND: &str = "rm -f /sdcard/window_dump.xml; uiautomator dump /sdcard/window_dump.xml && cat /sdcard/window_dump.xml";
+const UI_DUMP_NULL_ROOT_MESSAGE: &str = "null root node returned by UiTestAutomationBridge";
+const UI_DUMP_NULL_ROOT_RETRIES: usize = 2;
+const UI_DUMP_NULL_ROOT_RETRY_DELAY: Duration = Duration::from_millis(300);
 const USB_DROP_DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
 const USB_AUTH_RESYNC_DRAIN_TIMEOUT: Duration = Duration::from_millis(50);
 const MAX_HANDSHAKE_EXCHANGES: usize = 8;
@@ -4313,21 +4317,37 @@ impl DirectAdbSession {
     ///
     /// Returns [`DirectAdbError`] if dumping or parsing the UI hierarchy fails.
     pub fn capture_ui(&mut self) -> Result<RawScreen, DirectAdbError> {
+        self.capture_ui_with_retry_delay(UI_DUMP_NULL_ROOT_RETRY_DELAY)
+    }
+
+    fn capture_ui_with_retry_delay(
+        &mut self,
+        retry_delay: Duration,
+    ) -> Result<RawScreen, DirectAdbError> {
         let size = self.wm_size().unwrap_or(ScreenSize {
             width: 1080,
             height: 2400,
         });
-        // A failed dump can still exit 0, so remove the last file or `cat` would return an old screen.
-        let xml = self.shell(
-            "rm -f /sdcard/window_dump.xml; uiautomator dump /sdcard/window_dump.xml && cat /sdcard/window_dump.xml",
-        )?;
-        let Some(xml_start) = xml.find("<?xml").or_else(|| xml.find("<hierarchy")) else {
-            return Err(DirectAdbError::Protocol(format!(
-                "uiautomator dump did not emit XML hierarchy: {}",
-                xml.trim().lines().next().unwrap_or("no output")
-            )));
-        };
-        Ok(parse_uiautomator_snapshot(&xml[xml_start..], Some(size)))
+        let mut last_output = String::new();
+        for attempt in 0..=UI_DUMP_NULL_ROOT_RETRIES {
+            // A failed dump can still exit 0, so remove the last file or `cat` would return an old screen.
+            let xml = self.shell(UI_DUMP_COMMAND)?;
+            if let Some(xml_start) = xml.find("<?xml").or_else(|| xml.find("<hierarchy")) {
+                return Ok(parse_uiautomator_snapshot(&xml[xml_start..], Some(size)));
+            }
+            let retry_null_root = xml.contains(UI_DUMP_NULL_ROOT_MESSAGE);
+            last_output = xml;
+            if !retry_null_root || attempt == UI_DUMP_NULL_ROOT_RETRIES {
+                break;
+            }
+            if !retry_delay.is_zero() {
+                std::thread::sleep(retry_delay);
+            }
+        }
+        Err(DirectAdbError::Protocol(format!(
+            "uiautomator dump did not emit XML hierarchy: {}",
+            last_output.trim().lines().next().unwrap_or("no output")
+        )))
     }
 
     fn shell_checked(&mut self, command: &str, label: &str) -> Result<String, DirectAdbError> {
@@ -6249,6 +6269,111 @@ mod tests {
             err.to_string()
                 .ends_with("ERROR: could not get idle state."),
             "{err}"
+        );
+        drop(session);
+        server.join().expect("mock phone");
+    }
+
+    const TEST_UI_DUMP_XML: &str = "<hierarchy rotation=\"0\"><node package=\"com.example\" text=\"Home\" clickable=\"true\" enabled=\"true\" bounds=\"[0,0][100,100]\" /></hierarchy>";
+    const TEST_NULL_ROOT_DUMP: &str = "ERROR: null root node returned by UiTestAutomationBridge.\n";
+
+    fn mock_ui_dump_session<F>(
+        mut on_dump: F,
+    ) -> (
+        DirectAdbSession,
+        std::thread::JoinHandle<()>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    )
+    where
+        F: FnMut(usize) -> Vec<u8> + Send + 'static,
+    {
+        let dump_attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dump_attempts_c = std::sync::Arc::clone(&dump_attempts);
+        let (session, server) = super::test_support::mock_shell_session("DIRECT", move |dest| {
+            if dest == "shell:wm size" {
+                Some(b"Physical size: 720x1544\n".to_vec())
+            } else if dest.contains("uiautomator dump") {
+                assert!(
+                    dest.contains("rm -f /sdcard/window_dump.xml;"),
+                    "dump must remove a stale file first: {dest}"
+                );
+                let attempt = dump_attempts_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(on_dump(attempt))
+            } else {
+                Some(Vec::new())
+            }
+        });
+        (session, server, dump_attempts)
+    }
+
+    #[test]
+    fn direct_adb_null_root_dump_retries_then_returns_tree() {
+        let (mut session, server, dump_attempts) = mock_ui_dump_session(|attempt| {
+            if attempt == 0 {
+                TEST_NULL_ROOT_DUMP.as_bytes().to_vec()
+            } else {
+                TEST_UI_DUMP_XML.as_bytes().to_vec()
+            }
+        });
+        let screen = session
+            .capture_ui_with_retry_delay(Duration::ZERO)
+            .expect("retry after null root");
+        assert!(
+            screen
+                .elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Home")),
+            "expected Home node, got {:?}",
+            screen.elements
+        );
+        assert_eq!(
+            dump_attempts.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "null root should retry once then succeed"
+        );
+        drop(session);
+        server.join().expect("mock phone");
+    }
+
+    #[test]
+    fn direct_adb_null_root_dump_returns_original_error_after_retries() {
+        let (mut session, server, dump_attempts) =
+            mock_ui_dump_session(|_| TEST_NULL_ROOT_DUMP.as_bytes().to_vec());
+        let err = session
+            .capture_ui_with_retry_delay(Duration::ZERO)
+            .expect_err("persistent null root");
+        assert!(
+            err.to_string()
+                .ends_with("ERROR: null root node returned by UiTestAutomationBridge."),
+            "{err}"
+        );
+        assert_eq!(
+            dump_attempts.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "null root should try once and retry twice"
+        );
+        drop(session);
+        server.join().expect("mock phone");
+    }
+
+    #[test]
+    fn direct_adb_non_null_root_dump_error_is_not_retried() {
+        let (mut session, server, dump_attempts) = mock_ui_dump_session(|_| {
+            b"ERROR: could not get idle state.\ncat: /sdcard/window_dump.xml: No such file or directory\n"
+                .to_vec()
+        });
+        let err = session
+            .capture_ui_with_retry_delay(Duration::ZERO)
+            .expect_err("idle dump");
+        assert!(
+            err.to_string()
+                .ends_with("ERROR: could not get idle state."),
+            "{err}"
+        );
+        assert_eq!(
+            dump_attempts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "non-null-root dump errors must not retry"
         );
         drop(session);
         server.join().expect("mock phone");
