@@ -537,17 +537,18 @@ fn build_occluder_meta(
     match platform {
         OcclusionPlatform::Android => {
             let system_bar = is_transient_system_bar_chrome(Platform::Android, el, None);
-            let empty_unclickable_button = !el.clickable
+            let empty_unclickable_wrapper = !el.clickable
                 && el.checked != Some(true)
                 && el.selected != Some(true)
                 && el.focused != Some(true)
                 && el.range.is_none()
-                && contains_ascii_ignore_case(&el.class, "button")
+                && (contains_ascii_ignore_case(&el.class, "button")
+                    || contains_ascii_ignore_case(&el.class, "checkbox"))
                 && !has_non_empty_occluder_label(el);
             let interactive =
-                !system_bar && !empty_unclickable_button && is_interactive_occluder(el);
+                !system_bar && !empty_unclickable_wrapper && is_interactive_occluder(el);
             let can_occlude = !system_bar
-                && !empty_unclickable_button
+                && !empty_unclickable_wrapper
                 && (interactive
                     || (!is_non_interactive_layout_container(el)
                         && has_non_empty_occluder_label(el)));
@@ -4742,6 +4743,27 @@ mod tests {
         clickable_button.clickable = true;
         assert_eq!(
             compute_occluders(&[open_text, clickable_button], screen),
+            vec![Some(1), None]
+        );
+
+        // Unlabeled non-clickable unchecked CheckBox wrapper does not occlude sibling views.
+        let cb_sibling = sample_el("", None, None, "android.view.View", [40, 800, 60, 60]);
+        let cb_wrapper = sample_el(
+            "",
+            None,
+            None,
+            "android.widget.CheckBox",
+            [20, 780, 100, 100],
+        );
+        assert_eq!(
+            compute_occluders(&[cb_sibling.clone(), cb_wrapper.clone()], screen),
+            vec![None, None]
+        );
+        // Negative control: checked CheckBox still counts as an occluder.
+        let mut checked_cb = cb_wrapper;
+        checked_cb.checked = Some(true);
+        assert_eq!(
+            compute_occluders(&[cb_sibling, checked_cb], screen),
             vec![Some(1), None]
         );
     }
