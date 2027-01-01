@@ -233,6 +233,30 @@ fn is_editable_class(class: &str) -> bool {
     .any(|name| class.contains(name))
 }
 
+/// What the caller will do with a selector match, used to break a tie between matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectorIntent {
+    Any,
+    Tap,
+    Fill,
+}
+
+fn pick_match_for_intent<'a>(
+    matches: &[&'a InteractElement],
+    intent: SelectorIntent,
+) -> Option<&'a InteractElement> {
+    let wants_field = match intent {
+        SelectorIntent::Any => return None,
+        SelectorIntent::Tap => false,
+        SelectorIntent::Fill => true,
+    };
+    let mut fitting = matches
+        .iter()
+        .filter(|el| is_editable_class(&el.class) == wants_field);
+    let first = fitting.next()?;
+    fitting.next().is_none().then_some(*first)
+}
+
 /// Returns `true` when `inner` has an area and lies fully within `outer`.
 fn frame_contains(outer: Frame, inner: Frame) -> bool {
     let [ox, oy, ow, oh] = outer.map(i64::from);
@@ -2484,6 +2508,14 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// or [`InteractError::AmbiguousMatch`] for selectors, or [`InteractError::InvalidFrame`] when
     /// the matched element lacks usable bounds.
     pub fn resolve_target(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
+        self.resolve_target_for(target, SelectorIntent::Any)
+    }
+
+    fn resolve_target_for(
+        &mut self,
+        target: &Target,
+        intent: SelectorIntent,
+    ) -> Result<ResolvedTarget, InteractError> {
         match target {
             Target::Coords(point) => {
                 if point.x < 0 || point.y < 0 {
@@ -2499,7 +2531,7 @@ impl<B: InteractBackend> InteractEngine<B> {
                 })
             }
             Target::Ref { r#ref, seq } => self.resolve_ref(r#ref, *seq),
-            Target::Selector(selector) => self.resolve_selector(selector),
+            Target::Selector(selector) => self.resolve_selector(selector, intent),
         }
     }
 
@@ -2608,7 +2640,11 @@ impl<B: InteractBackend> InteractEngine<B> {
         })
     }
 
-    fn resolve_selector(&mut self, selector: &Selector) -> Result<ResolvedTarget, InteractError> {
+    fn resolve_selector(
+        &mut self,
+        selector: &Selector,
+        intent: SelectorIntent,
+    ) -> Result<ResolvedTarget, InteractError> {
         // INVARIANT: declarative selectors never resolve against a cross-turn restored snapshot.
         if self.active_snapshot.is_none() || self.restored_unverified {
             let platform = self.backend.platform();
@@ -2645,10 +2681,14 @@ impl<B: InteractBackend> InteractEngine<B> {
                 0 => return Err(selector_not_found_error(selector, 0, &screen.elements)),
                 1 => matches[0],
                 count => {
-                    return Err(InteractError::AmbiguousMatch {
-                        selector: format!("{}=\"{}\"", selector.kind.as_str(), selector.value),
-                        count,
-                    });
+                    if let Some(picked) = pick_match_for_intent(&matches, intent) {
+                        picked
+                    } else {
+                        return Err(InteractError::AmbiguousMatch {
+                            selector: format!("{}=\"{}\"", selector.kind.as_str(), selector.value),
+                            count,
+                        });
+                    }
                 }
             }
         };
@@ -2683,7 +2723,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     ///
     /// Returns target resolution errors (including [`InteractError::StaleRef`]) or driver errors.
     pub fn tap(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
-        let resolved = self.resolve_target(target)?;
+        let resolved = self.resolve_target_for(target, SelectorIntent::Tap)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         self.invalidate();
         if let (Some(ref_id), Some(seq)) = (resolved.r#ref.as_deref(), snapshot_seq) {
@@ -2706,7 +2746,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         &mut self,
         target: &Target,
     ) -> Result<HumanizedTapDispatch, InteractError> {
-        let mut resolved = self.resolve_target(target)?;
+        let mut resolved = self.resolve_target_for(target, SelectorIntent::Tap)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
         self.invalidate();
@@ -2767,7 +2807,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         clear: bool,
     ) -> Result<FillDispatch, InteractError> {
         validate_engine_text(text, "fill")?;
-        let resolved = self.resolve_target(target)?;
+        let resolved = self.resolve_target_for(target, SelectorIntent::Fill)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         let opens_field = self.may_open_another_field(&resolved);
         self.invalidate();
@@ -2813,7 +2853,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         clear: bool,
     ) -> Result<FillDispatch, InteractError> {
         validate_engine_text(text, "fill")?;
-        let mut resolved = self.resolve_target(target)?;
+        let mut resolved = self.resolve_target_for(target, SelectorIntent::Fill)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
         let opens_field = self.may_open_another_field(&resolved);
@@ -3816,6 +3856,213 @@ mod tests {
             })
             .expect_err("wait must invalidate refs");
         assert!(matches!(after_wait, InteractError::StaleRef(_)));
+    }
+
+    /// Telegram Settings search after `phone type "language"` (issue #87): the search box holds
+    /// the query, so `--text "Language"` matches the result row and the field.
+    fn search_box_holding_query() -> Vec<InteractElement> {
+        let mut field = sample_el(
+            "language",
+            None,
+            None,
+            "android.widget.EditText",
+            [215, 110, 600, 80],
+        );
+        field.focused = Some(true);
+        vec![
+            field,
+            sample_el(
+                "Languages",
+                None,
+                None,
+                "android.widget.TextView",
+                [234, 317, 219, 61],
+            ),
+            sample_el(
+                "Language",
+                None,
+                None,
+                "android.widget.TextView",
+                [234, 529, 196, 61],
+            ),
+        ]
+    }
+
+    #[test]
+    fn tap_selector_prefers_the_result_over_a_search_box_holding_the_query() {
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            search_box_holding_query(),
+        ));
+        let resolved = engine
+            .tap(&Target::Selector(Selector::text("Language")))
+            .expect("tap picks the result row");
+        let el = resolved.element.as_ref().expect("element");
+        assert_eq!(el.class, "android.widget.TextView");
+        assert_eq!(el.text.as_deref(), Some("Language"));
+        assert!(engine.backend().calls.contains(&Call::Tap(resolved.point)));
+
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            search_box_holding_query(),
+        ));
+        let humanized = engine
+            .tap_humanized(&Target::Selector(Selector::text("Language")))
+            .expect("humanized tap picks the result row");
+        assert_eq!(
+            humanized.resolved.element.expect("element").class,
+            "android.widget.TextView"
+        );
+    }
+
+    #[test]
+    fn fill_selector_prefers_the_text_field_over_a_matching_result() {
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            search_box_holding_query(),
+        ));
+        let dispatch = engine
+            .fill(&Target::Selector(Selector::text("Language")), "theme", true)
+            .expect("fill picks the field");
+        let FillDispatch::TapAndType { resolved } = dispatch else {
+            panic!("expected TapAndType, got {dispatch:?}");
+        };
+        assert_eq!(
+            resolved.element.expect("element").class,
+            "android.widget.EditText"
+        );
+        assert!(engine
+            .backend()
+            .calls
+            .contains(&Call::TypeText("theme".to_string(), true)));
+
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            search_box_holding_query(),
+        ));
+        let dispatch = engine
+            .fill_humanized(&Target::Selector(Selector::text("Language")), "theme", true)
+            .expect("humanized fill picks the field");
+        let FillDispatch::TapAndType { resolved } = dispatch else {
+            panic!("expected TapAndType, got {dispatch:?}");
+        };
+        assert_eq!(
+            resolved.element.expect("element").class,
+            "android.widget.EditText"
+        );
+    }
+
+    #[test]
+    fn ios_search_field_holding_the_query_does_not_tie_with_the_result() {
+        let els = vec![
+            sample_el("language", None, None, "SearchField", [16, 100, 360, 36]),
+            sample_el("Language", None, None, "StaticText", [16, 300, 200, 44]),
+        ];
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Ios, els.clone()));
+        let tapped = engine
+            .tap(&Target::Selector(Selector::text("Language")))
+            .expect("tap picks the result");
+        assert_eq!(tapped.element.expect("element").class, "StaticText");
+
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Ios, els));
+        let dispatch = engine
+            .fill(&Target::Selector(Selector::text("Language")), "theme", true)
+            .expect("fill picks the search field");
+        let FillDispatch::TapAndType { resolved } = dispatch else {
+            panic!("expected TapAndType, got {dispatch:?}");
+        };
+        assert_eq!(resolved.element.expect("element").class, "SearchField");
+    }
+
+    #[test]
+    fn selector_ties_the_intent_cannot_break_stay_ambiguous() {
+        // Two rows and a field: a tap still has two candidates.
+        let mut els = search_box_holding_query();
+        els.push(sample_el(
+            "Language",
+            None,
+            None,
+            "android.widget.TextView",
+            [234, 700, 196, 61],
+        ));
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, els));
+        let err = engine
+            .tap(&Target::Selector(Selector::text("Language")))
+            .expect_err("two rows stay ambiguous");
+        assert!(matches!(
+            err,
+            InteractError::AmbiguousMatch { count: 3, .. }
+        ));
+        assert!(!engine
+            .backend()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::Tap(_))));
+
+        // Two fields: typing still has two candidates.
+        let two_fields = vec![
+            sample_el(
+                "From",
+                None,
+                None,
+                "android.widget.EditText",
+                [0, 100, 500, 80],
+            ),
+            sample_el(
+                "From",
+                None,
+                None,
+                "android.widget.EditText",
+                [0, 300, 500, 80],
+            ),
+            sample_el(
+                "From",
+                None,
+                None,
+                "android.widget.TextView",
+                [0, 500, 500, 80],
+            ),
+        ];
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, two_fields));
+        let err = engine
+            .fill(&Target::Selector(Selector::text("From")), "x", false)
+            .expect_err("two fields stay ambiguous");
+        assert!(matches!(
+            err,
+            InteractError::AmbiguousMatch { count: 3, .. }
+        ));
+        assert!(!engine
+            .backend()
+            .calls
+            .iter()
+            .any(|c| matches!(c, Call::TypeText(..))));
+
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            search_box_holding_query(),
+        ));
+        let err = engine
+            .resolve_target(&Target::Selector(Selector::text("Language")))
+            .expect_err("no intent stays ambiguous");
+        assert!(matches!(
+            err,
+            InteractError::AmbiguousMatch { count: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn selector_index_still_counts_every_match_in_screen_order() {
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            search_box_holding_query(),
+        ));
+        let first = engine
+            .tap(&Target::Selector(Selector::text("Language").with_index(0)))
+            .expect("index 0");
+        assert_eq!(
+            first.element.expect("element").class,
+            "android.widget.EditText"
+        );
     }
 
     #[test]
