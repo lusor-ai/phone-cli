@@ -2719,7 +2719,7 @@ fn contains_formatted_flag(line: &str, flag: &str) -> bool {
     false
 }
 
-fn parse_formatted_chrome_flags(screen: &SnapshotScreen) -> Option<Vec<(bool, bool)>> {
+pub(crate) fn parse_formatted_chrome_flags(screen: &SnapshotScreen) -> Option<Vec<(bool, bool)>> {
     let formatted = screen.formatted.as_deref()?;
     let mut lines = formatted.lines();
     let first = lines.next()?;

@@ -247,6 +247,7 @@ phone swipe-catch 540 1800 540 500 --humanize
 Scrolls in a cardinal direction (`up`, `down`, `left`, `right`).
 
 - `--amount <n>`: Fraction of the screen dimension to travel (recommended `0.05` to `0.95`, accepted `(0.0, 1.0]`, default `0.6`).
+- When a cached snapshot is available from the current session or a warm daemon, and the default start or end would miss the largest visible scrollable that overlaps the screen center, the gesture is clamped inside that container. The existing 15% edge insets and keyboard trim still apply. JSON output then includes `scroll_container` with the container bounds. Scroll does not take an extra screen read.
 
 ```bash
 phone scroll down

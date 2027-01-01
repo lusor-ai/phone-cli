@@ -914,6 +914,166 @@ fn sideways_scroll_moves_above_a_tall_keyboard() {
     assert!(end.x < start.x);
 }
 
+fn mock_scroll_element(frame: Frame, class: &str, text: Option<&str>) -> InteractElement {
+    InteractElement {
+        r#ref: None,
+        frame,
+        text: text.map(ToString::to_string),
+        desc: None,
+        id: None,
+        class: class.to_string(),
+        value: None,
+        range: None,
+        checked: None,
+        selected: None,
+        disabled: None,
+        focused: None,
+        clickable: false,
+    }
+}
+
+fn header_over_list_snapshot() -> SnapshotScreen {
+    SnapshotScreen {
+        seq: 1,
+        size: Some(ScreenSize::new(1080, 2400)),
+        app: Some("com.expedia.bookings".to_string()),
+        elements: vec![
+            mock_scroll_element(
+                [0, 0, 1080, 672],
+                "android.widget.FrameLayout",
+                Some("Hotels"),
+            ),
+            mock_scroll_element(
+                [0, 672, 1080, 1665],
+                "androidx.recyclerview.widget.RecyclerView",
+                None,
+            ),
+        ],
+        formatted: Some(
+            "<FrameLayout text=\"Hotels\" />\n<RecyclerView scrollable=true />".to_string(),
+        ),
+    }
+}
+
+fn engine_with_cached_snapshot(snapshot: SnapshotScreen) -> InteractEngine<MockBackend> {
+    let mut engine = InteractEngine::new(MockBackend {
+        device_size: Some(ScreenSize::new(1080, 2400)),
+        ..MockBackend::sample_android()
+    });
+    engine.restore_persisted(snapshot.seq, Some(snapshot));
+    engine
+}
+
+#[test]
+fn scroll_up_starts_inside_cached_list_below_a_fixed_header() {
+    let mut engine = engine_with_cached_snapshot(header_over_list_snapshot());
+    let out = execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("scroll");
+    let (planned_start, planned_end) =
+        scroll_points_for_direction(Direction::Up, ScreenSize::new(1080, 2400), 0.6);
+    assert_eq!(planned_start, Point { x: 540, y: 480 });
+    assert_eq!(planned_end, Point { x: 540, y: 1920 });
+    assert_eq!(engine.backend().reads, 0, "must not dump the tree again");
+    assert_eq!(
+        engine.backend().size_reads,
+        0,
+        "cached snapshot has the size"
+    );
+    assert_eq!(engine.backend().swipes.len(), 1);
+    let (start, end, _) = engine.backend().swipes[0];
+    assert_eq!(start, Point { x: 540, y: 672 });
+    assert_eq!(end, planned_end);
+    assert!(start.y >= 672 && end.y <= 2336);
+    assert_eq!(out.json["start"]["y"], json!(672));
+    assert_eq!(out.json["scroll_container"], json!([0, 672, 1080, 1665]));
+}
+
+#[test]
+fn scroll_is_unchanged_when_cached_scrollable_covers_the_screen() {
+    let snapshot = SnapshotScreen {
+        seq: 1,
+        size: Some(ScreenSize::new(1080, 2400)),
+        app: Some("com.android.settings".to_string()),
+        elements: vec![mock_scroll_element(
+            [0, 0, 1080, 2400],
+            "android.widget.ScrollView",
+            None,
+        )],
+        formatted: Some("<ScrollView scrollable=true />".to_string()),
+    };
+    let mut engine = engine_with_cached_snapshot(snapshot);
+    let out = execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("scroll");
+    let (start, end) = scroll_points_for_direction(Direction::Up, ScreenSize::new(1080, 2400), 0.6);
+    assert_eq!(engine.backend().swipes, vec![(start, end, 350)]);
+    assert!(out.json.get("scroll_container").is_none());
+    assert_eq!(engine.backend().reads, 0);
+}
+
+#[test]
+fn scroll_without_cached_snapshot_keeps_default_points() {
+    let mut engine = InteractEngine::new(MockBackend {
+        device_size: Some(ScreenSize::new(1080, 2400)),
+        screen_elements: header_over_list_snapshot().elements,
+        ..MockBackend::sample_android()
+    });
+    let out = execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("scroll");
+    let (start, end) = scroll_points_for_direction(Direction::Up, ScreenSize::new(1080, 2400), 0.6);
+    assert_eq!(engine.backend().swipes, vec![(start, end, 350)]);
+    assert_eq!(start, Point { x: 540, y: 480 });
+    assert!(out.json.get("scroll_container").is_none());
+    assert_eq!(engine.backend().reads, 0, "scroll must not read the tree");
+}
+
+#[test]
+fn cached_container_scroll_still_trims_above_the_keyboard() {
+    let mut engine = InteractEngine::new(MockBackend {
+        device_size: Some(ScreenSize::new(1080, 2400)),
+        keyboard: Some([0, 1500, 1080, 900]),
+        ..MockBackend::sample_android()
+    });
+    let snapshot = header_over_list_snapshot();
+    engine.restore_persisted(snapshot.seq, Some(snapshot));
+    let out = execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("scroll");
+    let (start, end, _) = engine.backend().swipes[0];
+    assert!(start.y >= 672, "start stays inside the list");
+    assert!(
+        start.y < 1500 && end.y < 1500,
+        "{start:?} to {end:?} touches the keyboard"
+    );
+    assert!(end.y > start.y, "scroll up still swipes downward");
+    assert_eq!(out.json["scroll_container"], json!([0, 672, 1080, 1665]));
+    assert_eq!(engine.backend().reads, 0);
+}
+
+#[test]
+fn horizontal_scroll_clamps_into_a_cached_side_list() {
+    let snapshot = SnapshotScreen {
+        seq: 1,
+        size: Some(ScreenSize::new(1080, 2400)),
+        app: Some("com.example.carousel".to_string()),
+        elements: vec![mock_scroll_element(
+            [300, 800, 780, 800],
+            "android.widget.HorizontalScrollView",
+            None,
+        )],
+        formatted: Some("<HorizontalScrollView scrollable=true />".to_string()),
+    };
+    let mut engine = engine_with_cached_snapshot(snapshot);
+    let out = execute_engine_scroll(&mut engine, Direction::Right, 0.6).expect("scroll");
+    let (planned_start, planned_end) =
+        scroll_points_for_direction(Direction::Right, ScreenSize::new(1080, 2400), 0.6);
+    assert_eq!(planned_start.x, 864);
+    assert_eq!(planned_end.x, 216);
+    let (start, end, _) = engine.backend().swipes[0];
+    assert_eq!(start.y, planned_start.y);
+    assert_eq!(end.y, planned_end.y);
+    assert!(start.x >= 300 && start.x <= 1079);
+    assert!(end.x >= 300 && end.x <= 1079);
+    assert!(end.x < start.x, "scroll right still swipes leftward");
+    assert_eq!(end.x, 300);
+    assert_eq!(out.json["scroll_container"], json!([300, 800, 780, 800]));
+    assert_eq!(engine.backend().reads, 0);
+}
+
 #[test]
 fn scroll_reports_an_error_when_the_keyboard_leaves_no_room() {
     let (out, swipes) = scroll_with_keyboard(Some([0, 380, 1080, 2020]), Direction::Down, 0.6);

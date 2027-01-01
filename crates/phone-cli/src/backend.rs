@@ -22,8 +22,8 @@ use lusor_drivers::humanize::{
 };
 use lusor_drivers::interact::{
     is_android_ime_element, is_chrome_or_ime_only_screen, run_guarded_host_swipe_catch,
-    FillDispatch, Frame, InteractBackend, InteractEngine, InteractError, Point, RawScreen,
-    SnapshotScreen, Target,
+    FillDispatch, Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point,
+    RawScreen, SnapshotScreen, Target,
 };
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use lusor_drivers::wda::{format_rect, WdaStatus};
@@ -548,6 +548,177 @@ pub(crate) fn scroll_points_above_keyboard(
         },
         Point { y: end_y, ..end },
     ))
+}
+
+/// Inclusive pixel bounds `[min_x, min_y, max_x, max_y]`.
+type InclusiveRect = (i32, i32, i32, i32);
+
+fn screen_extent(screen: ScreenSize) -> Option<(i32, i32)> {
+    let width = i32::try_from(screen.width).ok()?;
+    let height = i32::try_from(screen.height).ok()?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some((width, height))
+}
+
+fn frame_inclusive_rect(frame: Frame) -> Option<InclusiveRect> {
+    let [x, y, w, h] = frame;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    Some((
+        x,
+        y,
+        x.saturating_add(w).saturating_sub(1),
+        y.saturating_add(h).saturating_sub(1),
+    ))
+}
+
+fn intersect_inclusive(a: InclusiveRect, b: InclusiveRect) -> Option<InclusiveRect> {
+    let min_x = a.0.max(b.0);
+    let min_y = a.1.max(b.1);
+    let max_x = a.2.min(b.2);
+    let max_y = a.3.min(b.3);
+    if min_x > max_x || min_y > max_y {
+        return None;
+    }
+    Some((min_x, min_y, max_x, max_y))
+}
+
+fn inclusive_area(rect: InclusiveRect) -> i64 {
+    let width = i64::from(rect.2.saturating_sub(rect.0).saturating_add(1));
+    let height = i64::from(rect.3.saturating_sub(rect.1).saturating_add(1));
+    width.saturating_mul(height)
+}
+
+fn point_in_inclusive(point: Point, rect: InclusiveRect) -> bool {
+    point.x >= rect.0 && point.x <= rect.2 && point.y >= rect.1 && point.y <= rect.3
+}
+
+fn clamp_point_to_inclusive(point: Point, rect: InclusiveRect) -> Point {
+    Point {
+        x: point.x.clamp(rect.0, rect.2),
+        y: point.y.clamp(rect.1, rect.3),
+    }
+}
+
+fn visible_frame_on_screen(frame: Frame, screen: ScreenSize) -> Option<Frame> {
+    let (width, height) = screen_extent(screen)?;
+    let screen_rect = (0, 0, width.saturating_sub(1), height.saturating_sub(1));
+    let visible = intersect_inclusive(frame_inclusive_rect(frame)?, screen_rect)?;
+    Some([
+        visible.0,
+        visible.1,
+        visible.2.saturating_sub(visible.0).saturating_add(1),
+        visible.3.saturating_sub(visible.1).saturating_add(1),
+    ])
+}
+
+fn screen_center_band(screen: ScreenSize) -> Option<InclusiveRect> {
+    let (width, height) = screen_extent(screen)?;
+    let band_w = (width / 2).max(1);
+    let band_h = (height / 2).max(1);
+    let min_x = (width.saturating_sub(band_w)) / 2;
+    let min_y = (height.saturating_sub(band_h)) / 2;
+    Some((
+        min_x,
+        min_y,
+        min_x.saturating_add(band_w).saturating_sub(1),
+        min_y.saturating_add(band_h).saturating_sub(1),
+    ))
+}
+
+fn swipe_safe_inclusive_rect(screen: ScreenSize) -> Option<InclusiveRect> {
+    let (width, height) = screen_extent(screen)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let inset_x = (f64::from(width) * SWIPE_SAFE_HORIZONTAL_INSET).round() as i32;
+    #[allow(clippy::cast_possible_truncation)]
+    let inset_y = (f64::from(height) * SWIPE_SAFE_VERTICAL_INSET).round() as i32;
+    let min_x = inset_x.clamp(0, width.saturating_sub(1));
+    let min_y = inset_y.clamp(0, height.saturating_sub(1));
+    #[allow(clippy::cast_possible_truncation)]
+    let max_x = ((f64::from(width) * (1.0 - SWIPE_SAFE_HORIZONTAL_INSET)).round() as i32)
+        .clamp(min_x, width.saturating_sub(1));
+    #[allow(clippy::cast_possible_truncation)]
+    let max_y = ((f64::from(height) * (1.0 - SWIPE_SAFE_VERTICAL_INSET)).round() as i32)
+        .clamp(min_y, height.saturating_sub(1));
+    Some((min_x, min_y, max_x, max_y))
+}
+
+fn element_is_scroll_container(
+    el: &InteractElement,
+    idx: usize,
+    screen: &SnapshotScreen,
+    chrome_flags: Option<&[(bool, bool)]>,
+) -> bool {
+    let flagged = chrome_flags
+        .and_then(|flags| flags.get(idx).copied())
+        .is_some_and(|(scrollable, _)| scrollable);
+    flagged || crate::map::is_scroll_or_page_container(el, screen)
+}
+
+/// Largest visible scrollable whose on-screen bounds overlap the screen center band.
+fn best_cached_scroll_container(screen: &SnapshotScreen, size: ScreenSize) -> Option<Frame> {
+    let chrome_flags = crate::map::parse_formatted_chrome_flags(screen);
+    let center_band = screen_center_band(size)?;
+    let mut best: Option<(i64, Frame)> = None;
+    for (idx, el) in screen.elements.iter().enumerate() {
+        if !element_is_scroll_container(el, idx, screen, chrome_flags.as_deref()) {
+            continue;
+        }
+        let Some(visible) = visible_frame_on_screen(el.frame, size) else {
+            continue;
+        };
+        let Some(visible_rect) = frame_inclusive_rect(visible) else {
+            continue;
+        };
+        if intersect_inclusive(visible_rect, center_band).is_none() {
+            continue;
+        }
+        let area = inclusive_area(visible_rect);
+        match best {
+            Some((best_area, _)) if area <= best_area => {}
+            _ => best = Some((area, visible)),
+        }
+    }
+    best.map(|(_, frame)| frame)
+}
+
+fn scroll_travel_keeps_direction(direction: Direction, start: Point, end: Point) -> bool {
+    match direction {
+        Direction::Down => start.y > end.y,
+        Direction::Up => start.y < end.y,
+        Direction::Right => start.x > end.x,
+        Direction::Left => start.x < end.x,
+    }
+}
+
+/// Clamps a default scroll gesture into `container` when the start or end lies outside it.
+///
+/// Returns `None` when both points already sit inside the container, or when the clamped
+/// gesture would lose its direction or collapse. The 15% screen edge insets still apply.
+fn clamp_scroll_points_to_container(
+    direction: Direction,
+    start: Point,
+    end: Point,
+    container: Frame,
+    screen: ScreenSize,
+) -> Option<(Point, Point)> {
+    let container_rect = frame_inclusive_rect(container)?;
+    if point_in_inclusive(start, container_rect) && point_in_inclusive(end, container_rect) {
+        return None;
+    }
+    let usable = intersect_inclusive(container_rect, swipe_safe_inclusive_rect(screen)?)?;
+    let clamped_start = clamp_point_to_inclusive(start, usable);
+    let clamped_end = clamp_point_to_inclusive(end, usable);
+    if clamped_start == start && clamped_end == end {
+        return None;
+    }
+    if !scroll_travel_keeps_direction(direction, clamped_start, clamped_end) {
+        return None;
+    }
+    Some((clamped_start, clamped_end))
 }
 
 /// Returns `true` when `target` looks like a URL with a scheme (`https://`, `mailto:`, `tel:`, ...).
@@ -6107,6 +6278,18 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
 ) -> Result<CommandOutput, CliError> {
     let screen = gesture_screen_size(engine);
     let (mut start, mut end) = scroll_points_for_direction(direction, screen, amount);
+    let mut scroll_container = None;
+    if let Some(snapshot) = engine.active_snapshot() {
+        if let Some(container) = best_cached_scroll_container(snapshot, screen) {
+            if let Some((clamped_start, clamped_end)) =
+                clamp_scroll_points_to_container(direction, start, end, container, screen)
+            {
+                start = clamped_start;
+                end = clamped_end;
+                scroll_container = Some(container);
+            }
+        }
+    }
     if let Some(keyboard) = engine.backend_mut().soft_keyboard_frame() {
         (start, end) =
             scroll_points_above_keyboard(start, end, screen, keyboard).ok_or_else(|| {
@@ -6138,6 +6321,9 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
         "start": { "x": actual_start.x, "y": actual_start.y },
         "end": { "x": actual_end.x, "y": actual_end.y },
     });
+    if let Some(container) = scroll_container {
+        payload["scroll_container"] = json!(container);
+    }
     if let Some((curved, limitation)) = swipe_meta {
         payload["humanize"] = json!(true);
         payload["curved"] = json!(curved);
