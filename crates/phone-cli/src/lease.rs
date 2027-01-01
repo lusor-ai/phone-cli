@@ -402,9 +402,7 @@ pub fn is_pid_alive(pid: u32) -> bool {
         else {
             return true;
         };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let needle = format!("\"{pid}\"");
-        stdout.lines().any(|line| line.contains(&needle))
+        tasklist_shows_pid(output.status.success(), &output.stdout, pid)
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -412,6 +410,22 @@ pub fn is_pid_alive(pid: u32) -> bool {
         let _ = pid;
         true
     }
+}
+
+/// Reads the answer of `tasklist /FO CSV` filtered to `pid`.
+///
+/// `tasklist` exits with success and an `INFO:` line when no process matches. When it fails, it
+/// writes only to stderr and says nothing about `pid`, so the process counts as alive and keeps
+/// its lease or session lock.
+#[cfg(any(windows, test))]
+pub(crate) fn tasklist_shows_pid(success: bool, stdout: &[u8], pid: u32) -> bool {
+    if !success {
+        return true;
+    }
+    let needle = format!("\"{pid}\"");
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .any(|line| line.contains(&needle))
 }
 
 #[cfg(unix)]
