@@ -514,11 +514,58 @@ fn detect_occlusion_platform(elements: &[InteractElement]) -> OcclusionPlatform 
     OcclusionPlatform::Android
 }
 
+fn is_drawer_layout(el: &InteractElement) -> bool {
+    let class = el.class.trim();
+    let simple = class.rsplit(['.', '$']).next().unwrap_or(class);
+    ends_with_ascii_ignore_case(simple, "drawerlayout")
+}
+
+/// Returns the enclosing `DrawerLayout` index when `elements[idx]` is an open side-drawer content
+/// pane: a tall, edge-anchored, narrower-than-screen non-clickable layout container appearing after
+/// a full-screen `DrawerLayout` and containing at least one labeled descendant.
+fn open_drawer_parent_index(
+    elements: &[InteractElement],
+    screen_size: Option<(f64, f64)>,
+    idx: usize,
+) -> Option<usize> {
+    let el = elements.get(idx)?;
+    if !is_non_interactive_layout_container(el) {
+        return None;
+    }
+    let [x, y, w, h] = el.frame;
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let dl_idx = elements[..idx].iter().rposition(|cand| {
+        is_drawer_layout(cand) && is_fullscreen_backdrop(cand.frame, screen_size)
+    })?;
+    let [dx, dy, dw, dh] = elements[dl_idx].frame;
+    let narrower = w < dw && f64::from(w) >= 0.45 * f64::from(dw);
+    let tall = f64::from(h) >= 0.85 * f64::from(dh);
+    let top_aligned = (y - dy).abs() <= 4;
+    let left_edge = (x - dx).abs() <= 2;
+    let right_edge = (x.saturating_add(w) - dx.saturating_add(dw)).abs() <= 2;
+    if !(narrower && tall && top_aligned && (left_edge || right_edge)) {
+        return None;
+    }
+    let el_rect = ElementRect::from_frame(el.frame)?;
+    let has_labeled_descendant = elements.get(idx + 1..)?.iter().any(|desc| {
+        ElementRect::from_frame(desc.frame).is_some_and(|r| {
+            r.is_contained_within(el_rect, OCCLUSION_CONTAINMENT_TOLERANCE_PX)
+                && has_non_empty_occluder_label(desc)
+        })
+    });
+    has_labeled_descendant.then_some(dl_idx)
+}
+
 #[derive(Clone, Copy)]
 struct OccluderMeta {
     rect: ElementRect,
     can_occlude: bool,
     interactive: bool,
+    /// When `Some(dl_idx)`, this element is an open side-drawer pane under `elements[dl_idx]`
+    /// and may only occlude elements strictly after `dl_idx`.
+    drawer_parent: Option<usize>,
 }
 
 fn build_occluder_meta(
@@ -532,6 +579,7 @@ fn build_occluder_meta(
             rect,
             can_occlude: false,
             interactive: false,
+            drawer_parent: None,
         });
     }
     match platform {
@@ -546,6 +594,7 @@ fn build_occluder_meta(
                 rect,
                 can_occlude,
                 interactive,
+                drawer_parent: None,
             })
         }
         OcclusionPlatform::Ios => {
@@ -554,6 +603,7 @@ fn build_occluder_meta(
                     rect,
                     can_occlude: false,
                     interactive: false,
+                    drawer_parent: None,
                 });
             }
             let interactive = is_ios_interactive_occluder(el);
@@ -562,6 +612,7 @@ fn build_occluder_meta(
                 rect,
                 can_occlude: interactive || opaque_overlay,
                 interactive,
+                drawer_parent: None,
             })
         }
     }
@@ -601,10 +652,20 @@ pub fn occluded_by_later_element(
 
     let mut best: Option<(bool, i64, usize)> = None;
     for (offset, later) in elements.get(idx + 1..)?.iter().enumerate() {
-        let Some(later_meta) = build_occluder_meta(later, valid_screen, platform) else {
+        let j = idx + 1 + offset;
+        let Some(mut later_meta) = build_occluder_meta(later, valid_screen, platform) else {
             continue;
         };
+        if platform == OcclusionPlatform::Android && !later_meta.can_occlude {
+            if let Some(dl_idx) = open_drawer_parent_index(elements, valid_screen, j) {
+                later_meta.can_occlude = true;
+                later_meta.drawer_parent = Some(dl_idx);
+            }
+        }
         if !later_meta.can_occlude || !later_meta.rect.contains_point(cx, cy) {
+            continue;
+        }
+        if later_meta.drawer_parent.is_some_and(|dl_idx| idx <= dl_idx) {
             continue;
         }
         if later_meta
@@ -613,7 +674,6 @@ pub fn occluded_by_later_element(
         {
             continue;
         }
-        let j = idx + 1 + offset;
         let is_better = best.is_none_or(|(b_int, b_area, b_j)| {
             occluder_rank(later_meta.interactive, later_meta.rect.area, j)
                 > occluder_rank(b_int, b_area, b_j)
@@ -636,7 +696,17 @@ pub fn compute_occluders(
     let platform = detect_occlusion_platform(elements);
     let metas: Vec<Option<OccluderMeta>> = elements
         .iter()
-        .map(|el| build_occluder_meta(el, valid_screen, platform))
+        .enumerate()
+        .map(|(j, el)| {
+            let mut meta = build_occluder_meta(el, valid_screen, platform)?;
+            if platform == OcclusionPlatform::Android && !meta.can_occlude {
+                if let Some(dl_idx) = open_drawer_parent_index(elements, valid_screen, j) {
+                    meta.can_occlude = true;
+                    meta.drawer_parent = Some(dl_idx);
+                }
+            }
+            Some(meta)
+        })
         .collect();
 
     let mut out = Vec::with_capacity(elements.len());
@@ -652,6 +722,9 @@ pub fn compute_occluders(
                 continue;
             };
             if !later.can_occlude || !later.rect.contains_point(cx, cy) {
+                continue;
+            }
+            if later.drawer_parent.is_some_and(|dl_idx| idx <= dl_idx) {
                 continue;
             }
             if later
@@ -4680,6 +4753,81 @@ mod tests {
             assert_eq!(occluders[idx], None, "{:?} {:?}", el.id, el.desc);
             assert_eq!(occluded_by_later_element(&raw.elements, screen, idx), None);
         }
+    }
+
+    #[test]
+    fn occluded_by_later_element_detects_open_drawer_pane_over_background_gap() {
+        let screen = Some((1080.0, 2400.0));
+        let drawer_layout = sample_el(
+            "",
+            None,
+            Some("com.google.android.gm:id/drawer_container"),
+            "androidx.drawerlayout.widget.DrawerLayout",
+            [0, 0, 1080, 2400],
+        );
+        let mut compose_under_row = sample_el(
+            "Compose",
+            Some("Compose"),
+            Some("com.google.android.gm:id/compose_button"),
+            "android.widget.Button",
+            [629, 1263, 383, 158],
+        );
+        compose_under_row.clickable = true;
+        let mut bg_in_empty_drawer_space = sample_el(
+            "Empty space button",
+            None,
+            None,
+            "android.widget.Button",
+            [100, 1900, 400, 120],
+        );
+        bg_in_empty_drawer_space.clickable = true;
+        let mut bg_outside_drawer = sample_el(
+            "Outside",
+            None,
+            None,
+            "android.widget.Button",
+            [900, 1900, 150, 120],
+        );
+        bg_outside_drawer.clickable = true;
+        let drawer_pane = sample_el(
+            "",
+            None,
+            Some("com.google.android.gm:id/drawer_content"),
+            "android.widget.FrameLayout",
+            [0, 0, 855, 2400],
+        );
+        let mut drawer_row = sample_el(
+            "",
+            Some("Important, 1"),
+            Some("com.google.android.gm:id/hub_drawer_label_container"),
+            "android.widget.LinearLayout",
+            [0, 1244, 855, 136],
+        );
+        drawer_row.clickable = true;
+
+        let elements = vec![
+            drawer_layout,
+            compose_under_row,
+            bg_in_empty_drawer_space.clone(),
+            bg_outside_drawer,
+            drawer_pane.clone(),
+            drawer_row.clone(),
+        ];
+        // Compose under row prefers smaller interactive drawer_row (5); empty-space bg button
+        // falls back to drawer_pane (4); DrawerLayout (0), outside button (3), and drawer items
+        // remain unoccluded.
+        assert_eq!(
+            compute_occluders(&elements, screen),
+            vec![None, Some(5), Some(4), None, None, None]
+        );
+        assert_eq!(occluded_by_later_element(&elements, screen, 2), Some(4));
+
+        // Negative control: same FrameLayout with no DrawerLayout ancestor stays pass-through.
+        let no_drawer = vec![bg_in_empty_drawer_space, drawer_pane, drawer_row];
+        assert_eq!(
+            compute_occluders(&no_drawer, screen),
+            vec![None, None, None]
+        );
     }
 
     #[test]
