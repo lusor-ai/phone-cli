@@ -902,6 +902,8 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            last_observed: None,
+            actions_since_observed: None,
         },
     };
 
@@ -1651,6 +1653,8 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            last_observed: None,
+            actions_since_observed: None,
         },
     };
 

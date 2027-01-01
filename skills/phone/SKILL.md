@@ -71,7 +71,7 @@ Follow this loop for every task:
 1. Run `phone devices` to confirm the target device ID and platform (or `phone doctor` if none appear).
 2. Run `phone snapshot` (alias `phone tree`) or `phone read` to read the accessibility tree. Each snapshot stamps a monotonic `seq` number and element refs `e0`, `e1`, `e2`, and so on.
 3. Run one targeted action (`phone tap`, `phone type`, `phone swipe`, `phone scroll`, `phone press`, `phone open`).
-4. Run `phone snapshot` or `phone read` again after any action that changes the screen, then continue.
+4. Run `phone snapshot --diff` after the action to confirm the screen changed. An action can print `ok` while the UI stays the same. The first snapshot in a session reports that there is no baseline. Then continue with the new refs.
 
 Prefer `phone snapshot`, `phone read`, and `phone browser` over `phone screenshot` for navigation, text, and WebView inspection. Take `phone screenshot [path] [--base64]` only when you need to verify visual layout, images, or unlabeled controls.
 
@@ -95,9 +95,10 @@ phone wda start [--simulator] [--port 8100]
 phone wda status
 phone wda stop
 
-# Read the current UI tree with monotonic seq and e0..eN refs (-i interactive, --read tree|hybrid, --som, --screenshot)
+# Read the current UI tree with monotonic seq and e0..eN refs (-i interactive, --diff, --read tree|hybrid, --som, --screenshot)
 phone snapshot
 phone snapshot -i
+phone snapshot --diff
 phone snapshot -i --read hybrid --som --som-out ./som.png
 phone snapshot -i --screenshot ./screen.png
 phone snapshot -i --screenshot --base64 --json

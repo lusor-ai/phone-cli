@@ -16,6 +16,7 @@ pub mod cli;
 pub mod cloud;
 pub mod daemon;
 pub mod device_aliases;
+pub mod diff;
 pub mod direct_adb;
 pub mod doctor;
 pub mod ios_native;
@@ -200,6 +201,7 @@ pub fn dispatch_command(
             read,
             screenshot,
             som,
+            diff,
         } => {
             if global.cloud {
                 cloud::run_cloud_snapshot(
@@ -216,6 +218,7 @@ pub fn dispatch_command(
                     *read,
                     screenshot.as_ref(),
                     som.as_ref(),
+                    *diff,
                 )
             }
         }

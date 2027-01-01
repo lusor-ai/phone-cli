@@ -1821,6 +1821,18 @@ fn is_vision_element(el: &InteractElement) -> bool {
     el.id.as_deref().is_some_and(|id| id.starts_with("vision:")) || el.class.starts_with("Vision")
 }
 
+/// Returns `true` when `el` is status-bar, navigation-bar, or other chrome that snapshot
+/// continuity ignores, including hybrid vision detections in the status-bar band.
+#[must_use]
+pub fn is_continuity_noise_element(
+    platform: Platform,
+    el: &InteractElement,
+    screen_size: ScreenSize,
+) -> bool {
+    is_transient_android_chrome_for_continuity(platform, el, None, screen_size)
+        || (is_vision_element(el) && is_vision_status_bar_element(platform, el, screen_size))
+}
+
 fn is_vision_status_bar_element(
     platform: Platform,
     el: &InteractElement,
@@ -1931,6 +1943,15 @@ fn text_without_clocks(text: &str) -> Option<String> {
     } else {
         has_clock.then_some(clocks)
     }
+}
+
+/// Whether two readings of one label differ at most in a running clock.
+///
+/// Used by snapshot continuity and by `phone snapshot --diff` so a ticking clock is not
+/// reported as a content change.
+#[must_use]
+pub fn same_label_ignoring_clocks(a: Option<&str>, b: Option<&str>) -> bool {
+    same_text_ignoring_clocks(a, b)
 }
 
 /// Whether two readings of one label differ at most in a running clock.

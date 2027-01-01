@@ -969,6 +969,8 @@ enum DaemonOpWire {
         include_som: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_raw_screen: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        diff: bool,
     },
     Read {
         interactive: bool,
@@ -1184,6 +1186,29 @@ struct WarmSession {
     platform: TargetPlatform,
     endpoint_key: Option<String>,
     engine: InteractEngine<BoxedWarmBackend>,
+    last_observed: Option<SnapshotScreen>,
+    actions_since_observed: Option<Vec<String>>,
+}
+
+impl WarmSession {
+    fn record_observation(&mut self, screen: SnapshotScreen) {
+        self.last_observed = Some(screen);
+        self.actions_since_observed = Some(Vec::new());
+    }
+
+    fn record_action(&mut self, action: impl Into<String>) {
+        if self.last_observed.is_some() {
+            self.actions_since_observed
+                .get_or_insert_with(Vec::new)
+                .push(action.into());
+        }
+    }
+
+    fn apply_disk_observation(&mut self, disk: &PersistedSession) {
+        self.last_observed.clone_from(&disk.last_observed);
+        self.actions_since_observed
+            .clone_from(&disk.actions_since_observed);
+    }
 }
 
 struct SessionActorMsg {
@@ -2838,6 +2863,8 @@ fn run_warm_session_actor(
         .or_else(|| EndpointIdentity::from_global(initial_global).canonical_key());
 
     let mut engine = InteractEngine::new(opened.backend);
+    let mut last_observed = None;
+    let mut actions_since_observed = None;
     if let Ok(Some(disk)) = load_session_optional(&state.sessions_dir, &session_key) {
         if !disk.cloud && disk.device == opened.device_id && disk.platform == opened.platform {
             if disk.endpoint == endpoint_key {
@@ -2846,6 +2873,8 @@ fn run_warm_session_actor(
                     .as_ref()
                     .is_some_and(snapshot_has_vision_elements);
                 engine.backend_mut().set_hybrid_vision(restore_hybrid);
+                last_observed.clone_from(&disk.last_observed);
+                actions_since_observed.clone_from(&disk.actions_since_observed);
                 engine.restore_persisted(disk.seq, disk.snapshot);
             } else {
                 engine.restore_persisted(disk.seq, None);
@@ -2859,6 +2888,8 @@ fn run_warm_session_actor(
         platform: opened.platform,
         endpoint_key: endpoint_key.clone(),
         engine,
+        last_observed,
+        actions_since_observed,
     };
     state.record_session_meta(&mut session);
 
@@ -2913,6 +2944,7 @@ fn run_warm_session_actor(
                     let disk_invalidated = disk.seq == session.engine.seq()
                         && disk.snapshot.is_none()
                         && session.engine.active_snapshot().is_some();
+                    session.apply_disk_observation(&disk);
                     if disk_newer || disk_invalidated {
                         let restore_hybrid = disk
                             .snapshot
@@ -2931,6 +2963,8 @@ fn run_warm_session_actor(
                         session.engine.backend_mut().set_hybrid_vision(false);
                         session.engine.restore_persisted(next_seq, None);
                     }
+                    session.last_observed = None;
+                    session.actions_since_observed = None;
                 }
             }
             Ok(_) => {}
@@ -2992,7 +3026,11 @@ fn run_warm_session_actor(
         // INVARIANT: each CLI command is its own turn. The screen can change between commands, so a
         // snapshot kept in memory needs the same live check as one restored from disk.
         session.engine.begin_turn();
+        let op_for_record = msg.op.clone();
         let response = execute_op_on_warm_session(&mut session, &msg.global, msg.op);
+        if response.is_ok() {
+            record_warm_action(&mut session, &op_for_record);
+        }
 
         let discard_read = matches!(
             &response,
@@ -3014,6 +3052,8 @@ fn run_warm_session_actor(
                 cloud_task_id: None,
                 seq: session.engine.seq(),
                 snapshot: session.engine.active_snapshot().cloned(),
+                last_observed: session.last_observed.clone(),
+                actions_since_observed: session.actions_since_observed.clone(),
             };
             match save_session(&state.sessions_dir, &persisted) {
                 Ok(()) => response,
@@ -3081,6 +3121,7 @@ struct WarmSnapshotOptions<'a> {
     include_raw_screen: bool,
     format: OutputFormat,
     include_markdown_field: bool,
+    diff: bool,
 }
 
 fn execute_warm_snapshot_or_read(
@@ -3121,6 +3162,16 @@ fn execute_warm_snapshot_or_read(
         opts.include_markdown_field,
     );
     attach_hybrid_vision_metadata(&mut out, read_mode, hybrid_summary.as_ref());
+    if opts.diff {
+        let report = crate::diff::diff_snapshots(
+            session.last_observed.as_ref(),
+            &screen,
+            session.platform.as_mobile_platform(),
+            session.actions_since_observed.clone().unwrap_or_default(),
+        );
+        crate::diff::attach_diff_output(&mut out, &report, opts.format);
+    }
+    session.record_observation(screen.clone());
 
     let screenshot_base64 = if opts.include_screenshot {
         png_opt.as_deref().map(encode_base64)
@@ -3150,6 +3201,30 @@ fn execute_warm_snapshot_or_read(
     Ok(resp)
 }
 
+fn record_warm_action(session: &mut WarmSession, op: &DaemonOpWire) {
+    let action = match op {
+        DaemonOpWire::Tap { .. } => Some("tap"),
+        DaemonOpWire::LongTap { .. } => Some("long-tap"),
+        DaemonOpWire::Type { .. } => Some("type"),
+        DaemonOpWire::SwipeCoords { .. } | DaemonOpWire::SwipeDirected { .. } => Some("swipe"),
+        DaemonOpWire::SwipeCatchCoords { .. } | DaemonOpWire::SwipeCatchDirected { .. } => {
+            Some("swipe-catch")
+        }
+        DaemonOpWire::Scroll { .. } => Some("scroll"),
+        DaemonOpWire::Press { .. } => Some("press"),
+        DaemonOpWire::Open { .. } => Some("open"),
+        DaemonOpWire::Ping
+        | DaemonOpWire::Status
+        | DaemonOpWire::Shutdown
+        | DaemonOpWire::Snapshot { .. }
+        | DaemonOpWire::Read { .. }
+        | DaemonOpWire::Screenshot => None,
+    };
+    if let Some(action) = action {
+        session.record_action(action);
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn execute_op_on_warm_session(
     session: &mut WarmSession,
@@ -3163,6 +3238,7 @@ fn execute_op_on_warm_session(
             read,
             include_som,
             include_raw_screen,
+            diff,
         } => execute_warm_snapshot_or_read(
             session,
             &WarmSnapshotOptions {
@@ -3173,6 +3249,7 @@ fn execute_op_on_warm_session(
                 include_raw_screen,
                 format: global.output_format(),
                 include_markdown_field: false,
+                diff,
             },
         ),
         DaemonOpWire::Read {
@@ -3190,6 +3267,7 @@ fn execute_op_on_warm_session(
                 include_raw_screen: false,
                 format: global.read_output_format(),
                 include_markdown_field: true,
+                diff: false,
             },
         ),
         DaemonOpWire::Tap { target } => {
@@ -3899,6 +3977,7 @@ impl DaemonSnapshotClient {
                     read: Some("tree".to_string()),
                     include_som: false,
                     include_raw_screen: true,
+                    diff: false,
                 },
             };
             match send_daemon_request(&self.sock_path, req) {
@@ -3928,6 +4007,7 @@ impl DaemonSnapshotClient {
                 read: Some("tree".to_string()),
                 include_som: false,
                 include_raw_screen: false,
+                diff: false,
             },
         };
         let resp = send_daemon_request(&self.sock_path, req)?;
@@ -4120,12 +4200,14 @@ fn command_to_daemon_op(command: &CliCommand) -> Option<DaemonOpWire> {
             read,
             screenshot,
             som,
+            diff,
         } => Some(DaemonOpWire::Snapshot {
             interactive: *interactive,
             include_screenshot: screenshot.is_some(),
             read: Some(read.as_str().to_string()),
             include_som: som.is_some(),
             include_raw_screen: false,
+            diff: *diff,
         }),
         CliCommand::Read {
             interactive,
@@ -4400,6 +4482,7 @@ mod tests {
             read: Some("tree".to_string()),
             include_som: false,
             include_raw_screen: false,
+            diff: false,
         };
         let encoded_op = serde_json::to_value(&normal_op).expect("encode snapshot op");
         assert!(
@@ -4413,6 +4496,7 @@ mod tests {
             read: Some("tree".to_string()),
             include_som: false,
             include_raw_screen: true,
+            diff: false,
         };
         let encoded_raw_op = serde_json::to_value(&raw_op).expect("encode raw snapshot op");
         assert_eq!(encoded_raw_op["include_raw_screen"], json!(true));

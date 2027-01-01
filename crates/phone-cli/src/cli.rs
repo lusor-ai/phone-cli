@@ -88,7 +88,7 @@ Usage:
 Commands:
   devices [rename|unname|wifi|pair-remote|unpair-remote] List, alias, enable Wi-Fi, or pair/unpair remote iOS devices
   doctor [ios|android|macos|cloud]     Check built-in iOS 27+, Android adb, macOS desktop, or Lusor Cloud
-  snapshot (tree) [-i] [--read tree|hybrid] [--som] Read UI tree with generational seq + e0..eN refs
+  snapshot (tree) [-i] [--diff] [--read tree|hybrid] [--som] Read UI tree with generational seq + e0..eN refs
   read [-i] [--read tree|hybrid] [--som]           Read current screen as clean Markdown
   tap <ref|x y|--text|...>             Tap (or --long [--ms <n>]) by snapshot ref, coordinates, or selector
   long-tap <ref|x y|--text|...>        Press and hold by snapshot ref, coordinates, or selector
@@ -1301,6 +1301,8 @@ pub enum Command {
         screenshot: Option<SnapshotScreenshotSpec>,
         /// Optional Set-of-Mark (`SoM`) annotated PNG overlay output.
         som: Option<SnapshotSomSpec>,
+        /// Compare this snapshot with the last observation the session recorded.
+        diff: bool,
     },
     /// `phone read` (clean Markdown screen output by default)
     Read {
@@ -1862,7 +1864,7 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
     match verb {
         Some("devices") => "Usage: phone devices [--cloud] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--vphone-sock <path> | --vphone-url <url>] [--x86sim-bin <path> | --x86sim-url <url> | --x86sim-sock <path>] [--json]\n       phone devices rename <id-or-name> <new-name>   (alias: name)\n       phone devices rename <id-or-name> --clear\n       phone devices unname <id-or-name>\n       phone devices wifi [id-or-name]                (alias: enable-wifi)\n       phone devices pair-remote <host[:port]> [--pin <6-digits> | --pin-env <VAR>] [--udid <udid>] [--json]\n       phone devices pair-remote --usb [host[:port]] [--pin <6-digits> | --pin-env <VAR>] [--udid <udid>] [--json]\n       phone devices unpair-remote <id-or-host> [--json]\n",
         Some("doctor") => "Usage: phone doctor [ios|android|macos|cloud] [--ios-host <ip-or-host[:port]>] [--wda-url <url>] [--vphone-sock <path> | --vphone-url <url>] [--x86sim-bin <path> | --x86sim-url <url> | --x86sim-sock <path>] [--cloud] [--json]\n",
-        Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
+        Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--diff] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
         Some("read") => "Usage: phone read [--interactive|-i] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
         Some("tap" | "long-tap" | "longtap") => "Usage: phone tap <ref> [--seq <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone tap <x> <y> [--long] [--ms <50..10000>] [--humanize]\n       phone tap --text|--desc|--res <val> [--index <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone long-tap <ref|x y|--text|--desc|--res> [--ms <50..10000>]\n",
         Some("type") => "Usage: phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit] [--humanize]\n",
@@ -2771,6 +2773,7 @@ type ParsedSnapshotFlags = (
     SnapshotReadMode,
     Option<SnapshotScreenshotSpec>,
     Option<SnapshotSomSpec>,
+    bool,
 );
 
 #[allow(clippy::too_many_lines)]
@@ -2786,12 +2789,28 @@ fn parse_snapshot_or_read(
     let mut som_seen = false;
     let mut som_out: Option<String> = None;
     let mut base64 = false;
+    let mut diff = false;
     let mut idx = 0usize;
 
     while idx < args.len() {
         let arg = args[idx].as_str();
         if arg == "-i" || arg == "--interactive" {
             interactive = true;
+            idx += 1;
+        } else if arg == "--diff" {
+            if verb != "snapshot" {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--diff is supported on phone snapshot only",
+                ));
+            }
+            if diff {
+                return Err(CliError::bad_request(
+                    "bad_request",
+                    "--diff is given more than once",
+                ));
+            }
+            diff = true;
             idx += 1;
         } else if arg == "--read" || arg.starts_with("--read=") {
             if read_explicit.is_some() {
@@ -2865,6 +2884,12 @@ fn parse_snapshot_or_read(
             "--som is not supported with --cloud because Cloud state and screenshot requests are separate captures and cannot guarantee atomic frame alignment; use local `phone snapshot --som` or a single-frame capture",
         ));
     }
+    if cloud && diff {
+        return Err(CliError::bad_request(
+            "unsupported_cloud_option",
+            "--diff is a local session option and is not supported with --cloud",
+        ));
+    }
     if let Some(explicit_mode) = read_explicit {
         if cloud {
             return Err(CliError::bad_request(
@@ -2890,21 +2915,23 @@ fn parse_snapshot_or_read(
         out_path: som_out,
         base64,
     });
-    Ok((interactive, read, screenshot, som))
+    Ok((interactive, read, screenshot, som, diff))
 }
 
 fn parse_snapshot(args: &[String], cloud: bool) -> Result<Command, CliError> {
-    let (interactive, read, screenshot, som) = parse_snapshot_or_read(args, "snapshot", cloud)?;
+    let (interactive, read, screenshot, som, diff) =
+        parse_snapshot_or_read(args, "snapshot", cloud)?;
     Ok(Command::Snapshot {
         interactive,
         read,
         screenshot,
         som,
+        diff,
     })
 }
 
 fn parse_read(args: &[String], cloud: bool) -> Result<Command, CliError> {
-    let (interactive, read, screenshot, som) = parse_snapshot_or_read(args, "read", cloud)?;
+    let (interactive, read, screenshot, som, _) = parse_snapshot_or_read(args, "read", cloud)?;
     Ok(Command::Read {
         interactive,
         read,

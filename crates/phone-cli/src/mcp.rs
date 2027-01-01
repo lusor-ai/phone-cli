@@ -1735,6 +1735,13 @@ fn parse_mcp_tool_call_with_screenshot_root(
                 out_path: None,
                 base64: true,
             });
+            let diff = args.get("diff").and_then(Value::as_bool).unwrap_or(false);
+            if global.cloud && diff {
+                return Err(CliError::bad_request(
+                    "unsupported_cloud_option",
+                    "diff is a local session option and is not supported with cloud: true",
+                ));
+            }
             if let Some(raw_fmt) = args.get("format").and_then(Value::as_str) {
                 let fmt = OutputFormat::parse(raw_fmt)?;
                 global.format = fmt;
@@ -1746,6 +1753,7 @@ fn parse_mcp_tool_call_with_screenshot_root(
                 read,
                 screenshot,
                 som,
+                diff,
             }
         }
         "phone_read" => {
@@ -2531,6 +2539,7 @@ pub fn mcp_tool_definitions_with_options(
                     "read": { "type": "string", "enum": ["tree", "hybrid"], "description": "Screen read mode: 'tree' (default fast AX tree) or 'hybrid' (AX tree fused with zero-key local vision)." },
                     "som": { "type": "boolean", "description": "Render a Set-of-Mark (SoM) annotated PNG overlay with e0..eN boxes/badges and return it as an image content block (default false; implies read='hybrid' unless read='tree' is passed)." },
                     "screenshot": { "type": "boolean", "description": "Capture a PNG screenshot alongside the UI tree and return it as an image content block (default false)." },
+                    "diff": { "type": "boolean", "description": "Compare this snapshot with the last snapshot the session observed and report added, removed, changed, and moved elements. Uses the snapshot already taken for this call, with no extra device read." },
                     "format": { "type": "string", "enum": ["compact", "markdown", "json"] },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": platform_enum },

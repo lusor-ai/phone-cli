@@ -45,6 +45,29 @@ pub struct PersistedSession {
     /// Last active snapshot when still valid across turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotScreen>,
+    /// Last snapshot or tree read the session observed. Actions do not clear this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_observed: Option<SnapshotScreen>,
+    /// Actions run since [`Self::last_observed`] was captured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions_since_observed: Option<Vec<String>>,
+}
+
+impl PersistedSession {
+    /// Records a snapshot or tree read as the observation baseline and clears pending actions.
+    pub fn record_observation(&mut self, screen: SnapshotScreen) {
+        self.last_observed = Some(screen);
+        self.actions_since_observed = Some(Vec::new());
+    }
+
+    /// Appends `action` when a baseline observation exists.
+    pub fn record_action(&mut self, action: impl Into<String>) {
+        if self.last_observed.is_some() {
+            self.actions_since_observed
+                .get_or_insert_with(Vec::new)
+                .push(action.into());
+        }
+    }
 }
 
 /// On-disk form of a [`PersistedSession`].
@@ -59,30 +82,47 @@ struct SessionFile<S> {
     /// Indexes of the clickable elements in `snapshot`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clickable_elements: Vec<usize>,
+    /// Indexes of the clickable elements in `last_observed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    last_observed_clickable_elements: Vec<usize>,
+}
+
+fn clickable_indexes(snapshot: Option<&SnapshotScreen>) -> Vec<usize> {
+    snapshot
+        .into_iter()
+        .flat_map(|snap| &snap.elements)
+        .enumerate()
+        .filter_map(|(idx, el)| el.clickable.then_some(idx))
+        .collect()
+}
+
+fn restore_clickable(snapshot: &mut Option<SnapshotScreen>, indexes: Vec<usize>) {
+    if let Some(snapshot) = snapshot {
+        for idx in indexes {
+            if let Some(el) = snapshot.elements.get_mut(idx) {
+                el.clickable = true;
+            }
+        }
+    }
 }
 
 impl<'a> SessionFile<&'a PersistedSession> {
     fn new(session: &'a PersistedSession) -> Self {
-        let elements = session.snapshot.iter().flat_map(|snap| &snap.elements);
         Self {
             session,
-            clickable_elements: elements
-                .enumerate()
-                .filter_map(|(idx, el)| el.clickable.then_some(idx))
-                .collect(),
+            clickable_elements: clickable_indexes(session.snapshot.as_ref()),
+            last_observed_clickable_elements: clickable_indexes(session.last_observed.as_ref()),
         }
     }
 }
 
 impl SessionFile<PersistedSession> {
     fn into_session(mut self) -> PersistedSession {
-        if let Some(snapshot) = &mut self.session.snapshot {
-            for idx in self.clickable_elements {
-                if let Some(el) = snapshot.elements.get_mut(idx) {
-                    el.clickable = true;
-                }
-            }
-        }
+        restore_clickable(&mut self.session.snapshot, self.clickable_elements);
+        restore_clickable(
+            &mut self.session.last_observed,
+            self.last_observed_clickable_elements,
+        );
         self.session
     }
 }
