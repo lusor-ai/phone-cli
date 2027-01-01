@@ -538,9 +538,15 @@ fn build_occluder_meta(
         OcclusionPlatform::Android => {
             let system_bar = is_transient_system_bar_chrome(Platform::Android, el, None);
             let interactive = !system_bar && is_interactive_occluder(el);
+            let static_text = !interactive
+                && el
+                    .class
+                    .trim()
+                    .eq_ignore_ascii_case("android.widget.TextView");
             let can_occlude = !system_bar
                 && (interactive
-                    || (!is_non_interactive_layout_container(el)
+                    || (!static_text
+                        && !is_non_interactive_layout_container(el)
                         && has_non_empty_occluder_label(el)));
             Some(OccluderMeta {
                 rect,
@@ -4680,6 +4686,51 @@ mod tests {
             assert_eq!(occluders[idx], None, "{:?} {:?}", el.id, el.desc);
             assert_eq!(occluded_by_later_element(&raw.elements, screen, idx), None);
         }
+    }
+
+    #[test]
+    fn occluded_by_later_element_skips_non_interactive_android_textview_siblings() {
+        let screen = Some((1080.0, 2400.0));
+        let row = sample_el(
+            "Storage Usage: 11.3 MB",
+            None,
+            None,
+            "android.widget.FrameLayout",
+            [34, 361, 1012, 141],
+        );
+        let row_title = sample_el(
+            "Storage Usage",
+            None,
+            None,
+            "android.widget.TextView",
+            [214, 405, 591, 57],
+        );
+        let row_value = sample_el(
+            "11.3 MB",
+            None,
+            None,
+            "android.widget.TextView",
+            [51, 401, 955, 57],
+        );
+        let elements = vec![row, row_title.clone(), row_value];
+        assert_eq!(compute_occluders(&elements, screen), vec![None, None, None]);
+
+        let clickable_text_cover = {
+            let mut el = sample_el(
+                "Overlay",
+                None,
+                None,
+                "android.widget.TextView",
+                [51, 401, 955, 57],
+            );
+            el.clickable = true;
+            el
+        };
+        let clickable_elements = vec![row_title, clickable_text_cover];
+        assert_eq!(
+            compute_occluders(&clickable_elements, screen),
+            vec![Some(1), None]
+        );
     }
 
     #[test]
