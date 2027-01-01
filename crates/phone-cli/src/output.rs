@@ -431,6 +431,76 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
         || el.range.is_some()
 }
 
+fn has_non_empty_text_or_desc(el: &InteractElement) -> bool {
+    el.text
+        .as_deref()
+        .is_some_and(|s| !trim_js_whitespace(s).is_empty())
+        || el
+            .desc
+            .as_deref()
+            .is_some_and(|s| !trim_js_whitespace(s).is_empty())
+}
+
+/// Returns `true` for unlabeled, non-clickable Material3 bottom-navigation internal wrappers
+/// (for example `:id/navigation_bar_item_content_container`) to which Android propagates
+/// `selected=true` from the active tab item.
+fn is_material3_nav_wrapper(el: &InteractElement) -> bool {
+    !el.clickable
+        && el.selected == Some(true)
+        && !has_non_empty_text_or_desc(el)
+        && el
+            .id
+            .as_deref()
+            .is_some_and(|id| id.contains(":id/navigation_bar_item_"))
+}
+
+fn frame_contains(outer: [i32; 4], inner: [i32; 4], tol: i32) -> bool {
+    let [ox, oy, ow, oh] = outer;
+    let [ix, iy, iw, ih] = inner;
+    if ow <= 0 || oh <= 0 || iw <= 0 || ih <= 0 {
+        return false;
+    }
+    let ox2 = ox.saturating_add(ow);
+    let oy2 = oy.saturating_add(oh);
+    let ix2 = ix.saturating_add(iw);
+    let iy2 = iy.saturating_add(ih);
+    ix >= ox.saturating_sub(tol)
+        && iy >= oy.saturating_sub(tol)
+        && ix2 <= ox2.saturating_add(tol)
+        && iy2 <= oy2.saturating_add(tol)
+}
+
+/// When an unlabeled `selected=true` container (such as a Material `TabLayout` active tab) wraps
+/// exactly one labeled non-clickable `TextView` descendant, returns that label for display only.
+fn recover_selected_tab_label(elements: &[InteractElement], idx: usize) -> Option<&str> {
+    let parent = elements.get(idx)?;
+    if parent.selected != Some(true) || has_non_empty_text_or_desc(parent) {
+        return None;
+    }
+    let mut found: Option<&str> = None;
+    for child in elements.get(idx + 1..)? {
+        if !frame_contains(parent.frame, child.frame, 4) {
+            break;
+        }
+        if child.clickable || !child.class.ends_with("TextView") {
+            continue;
+        }
+        let Some(text) = child
+            .text
+            .as_deref()
+            .map(trim_js_whitespace)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if found.is_some() {
+            return None;
+        }
+        found = Some(text);
+    }
+    found
+}
+
 /// The XML parser puts a verified wrapper name on the control's own
 /// formatted line. Use it for display only, never for selector matching.
 pub(crate) fn display_elements(
@@ -451,29 +521,40 @@ pub(crate) fn display_elements(
     {
         lines.next();
     }
-    screen.elements.iter().map(move |element| {
-        let line = lines.next().unwrap_or_default().trim_start();
-        if element.text.is_some()
-            || element.desc.is_some()
-            || !line.starts_with('[')
-            || !element.class.starts_with("android.")
-        {
-            return Cow::Borrowed(element);
-        }
-        // Default format places a JSON string after the tag, before state and bounds.
-        let Some((_, quoted)) = line.split_once(" /> ").filter(|(_, s)| s.starts_with('"')) else {
-            return Cow::Borrowed(element);
-        };
-        let Some(Ok(name)) = serde_json::Deserializer::from_str(quoted)
-            .into_iter::<String>()
-            .next()
-        else {
-            return Cow::Borrowed(element);
-        };
-        let mut display = element.clone();
-        display.text = Some(name);
-        Cow::Owned(display)
-    })
+    screen
+        .elements
+        .iter()
+        .enumerate()
+        .map(move |(idx, element)| {
+            let line = lines.next().unwrap_or_default().trim_start();
+            if element.text.is_none()
+                && element.desc.is_none()
+                && line.starts_with('[')
+                && element.class.starts_with("android.")
+            {
+                // Default format places a JSON string after the tag, before state and bounds.
+                if let Some((_, quoted)) =
+                    line.split_once(" /> ").filter(|(_, s)| s.starts_with('"'))
+                {
+                    if let Some(Ok(name)) = serde_json::Deserializer::from_str(quoted)
+                        .into_iter::<String>()
+                        .next()
+                    {
+                        let mut display = element.clone();
+                        display.text = Some(name);
+                        return Cow::Owned(display);
+                    }
+                }
+            }
+            if !is_material3_nav_wrapper(element) {
+                if let Some(tab_label) = recover_selected_tab_label(&screen.elements, idx) {
+                    let mut display = element.clone();
+                    display.text = Some(tab_label.to_string());
+                    return Cow::Owned(display);
+                }
+            }
+            Cow::Borrowed(element)
+        })
 }
 
 /// Extracts per-element native interactivity flags when `formatted` carries a 1-to-1
@@ -533,6 +614,9 @@ pub(crate) fn is_snapshot_element_interactive(
     idx: usize,
     native_flags: Option<&[bool]>,
 ) -> bool {
+    if is_material3_nav_wrapper(el) {
+        return false;
+    }
     native_flags
         .and_then(|flags| flags.get(idx).copied())
         .unwrap_or(false)
@@ -2074,5 +2158,152 @@ mod tests {
         assert!(elems
             .iter()
             .any(|e| e["ref"] == "e5" && e["text"] == "India (IN)"));
+    }
+
+    #[test]
+    fn interactive_snapshot_filters_material3_nav_wrappers_and_recovers_active_tab_label() {
+        let mk = |r: &str,
+                  class: &str,
+                  text: Option<&str>,
+                  desc: Option<&str>,
+                  id: Option<&str>,
+                  frame: [i32; 4],
+                  selected: Option<bool>| InteractElement {
+            r#ref: Some(r.to_string()),
+            class: class.to_string(),
+            text: text.map(str::to_string),
+            desc: desc.map(str::to_string),
+            id: id.map(str::to_string),
+            value: None,
+            frame,
+            clickable: false,
+            checked: None,
+            disabled: None,
+            selected,
+            focused: None,
+            range: None,
+        };
+        let screen = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize {
+                width: 1080,
+                height: 2400,
+            }),
+            app: Some("com.google.android.apps.docs".to_string()),
+            elements: vec![
+                mk("e24", "android.view.View", None, None, None, [0, 258, 540, 135], Some(true)),
+                mk("e25", "android.widget.TextView", Some("Suggested"), None, None, [172, 295, 197, 61], None),
+                mk("e27", "android.view.View", None, Some("Activity"), None, [540, 258, 540, 135], None),
+                mk(
+                    "e44",
+                    "android.widget.FrameLayout",
+                    None,
+                    Some("Home"),
+                    Some("com.google.android.apps.docs:id/menu_navigation_home"),
+                    [0, 2085, 270, 180],
+                    Some(true),
+                ),
+                mk(
+                    "e45",
+                    "android.widget.LinearLayout",
+                    None,
+                    None,
+                    Some("com.google.android.apps.docs:id/navigation_bar_item_content_container"),
+                    [56, 2102, 158, 163],
+                    Some(true),
+                ),
+                mk(
+                    "e46",
+                    "android.widget.FrameLayout",
+                    None,
+                    None,
+                    Some("com.google.android.apps.docs:id/navigation_bar_item_icon_container"),
+                    [56, 2102, 158, 90],
+                    Some(true),
+                ),
+                mk(
+                    "e47",
+                    "android.view.View",
+                    None,
+                    None,
+                    Some("com.google.android.apps.docs:id/navigation_bar_item_active_indicator_view"),
+                    [56, 2102, 158, 90],
+                    Some(true),
+                ),
+                mk(
+                    "e48",
+                    "android.widget.LinearLayout",
+                    None,
+                    None,
+                    Some("com.google.android.apps.docs:id/navigation_bar_item_inner_content_container"),
+                    [101, 2113, 68, 68],
+                    Some(true),
+                ),
+                mk(
+                    "e49",
+                    "android.widget.ImageView",
+                    None,
+                    None,
+                    Some("com.google.android.apps.docs:id/navigation_bar_item_icon_view"),
+                    [101, 2113, 68, 68],
+                    Some(true),
+                ),
+                mk(
+                    "e50",
+                    "android.view.ViewGroup",
+                    None,
+                    None,
+                    Some("com.google.android.apps.docs:id/navigation_bar_item_labels_group"),
+                    [87, 2203, 95, 62],
+                    Some(true),
+                ),
+                mk(
+                    "e51",
+                    "android.widget.TextView",
+                    Some("Home"),
+                    None,
+                    Some("com.google.android.apps.docs:id/navigation_bar_item_large_label_view"),
+                    [87, 2203, 95, 45],
+                    Some(true),
+                ),
+            ],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, true);
+        assert!(
+            compact.contains("[e24] view \"Suggested\" selected"),
+            "{compact}"
+        );
+        assert!(
+            compact.contains("[e44] view \"Home\" selected"),
+            "{compact}"
+        );
+        assert!(
+            compact.contains("[e51] text \"Home\" selected"),
+            "{compact}"
+        );
+        for wrapper in [
+            "e45",
+            "e46",
+            "e47",
+            "e48",
+            "e49",
+            "e50",
+            "navigation_bar_item_content_container",
+            "navigation_bar_item_active_indicator_view",
+        ] {
+            assert!(
+                !compact.contains(wrapper),
+                "unexpected wrapper {wrapper}: {compact}"
+            );
+        }
+
+        let json_val = snapshot_to_json(&screen, true);
+        let elems = json_val["elements"].as_array().expect("elements array");
+        assert!(elems
+            .iter()
+            .any(|e| e["ref"] == "e24" && e["text"] == "Suggested"));
+        assert!(!elems.iter().any(|e| e["ref"] == "e45"));
     }
 }
