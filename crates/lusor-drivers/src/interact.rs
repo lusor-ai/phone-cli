@@ -81,6 +81,10 @@ pub struct InteractElement {
     /// Skipped during serialization so the public element JSON schema stays unchanged.
     #[serde(skip)]
     pub clickable: bool,
+    /// Scrollable state when reported (for example Android `scrollable="true"`).
+    /// Skipped during serialization so the public element JSON schema stays unchanged.
+    #[serde(skip)]
+    pub scrollable: bool,
 }
 
 impl InteractElement {
@@ -103,6 +107,7 @@ impl InteractElement {
             disabled: (!node.flags.enabled).then_some(true),
             focused: node.flags.focused.then_some(true),
             clickable: node.flags.clickable,
+            scrollable: node.flags.scrollable,
         }
     }
 
@@ -2326,6 +2331,7 @@ pub struct InteractEngine<B: InteractBackend> {
     seq: u64,
     active_snapshot: Option<SnapshotScreen>,
     restored_unverified: bool,
+    scroll_area: Option<[i32; 4]>,
 }
 
 /// Snapshot state saved before a turn whose result has not been returned to a caller.
@@ -2333,6 +2339,7 @@ pub struct InteractEngine<B: InteractBackend> {
 pub struct InteractCheckpoint {
     seq: u64,
     snapshot: Option<SnapshotScreen>,
+    scroll_area: Option<[i32; 4]>,
 }
 
 impl<B: InteractBackend> InteractEngine<B> {
@@ -2344,6 +2351,7 @@ impl<B: InteractBackend> InteractEngine<B> {
             seq: 0,
             active_snapshot: None,
             restored_unverified: false,
+            scroll_area: None,
         }
     }
 
@@ -2376,6 +2384,17 @@ impl<B: InteractBackend> InteractEngine<B> {
         self.active_snapshot.as_ref()
     }
 
+    /// Bounds of the list the last scroll moved, kept only until another action or screen read.
+    #[must_use]
+    pub const fn scroll_area(&self) -> Option<[i32; 4]> {
+        self.scroll_area
+    }
+
+    /// Remembers the list a scroll moved, so the next scroll can start inside it without a read.
+    pub fn keep_scroll_area(&mut self, area: Option<[i32; 4]>) {
+        self.scroll_area = area;
+    }
+
     /// Moves the currently active stamped snapshot out of the engine without cloning.
     pub fn take_active_snapshot(&mut self) -> Option<SnapshotScreen> {
         self.restored_unverified = false;
@@ -2388,6 +2407,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// and is never used to resolve declarative selectors.
     pub fn restore_persisted(&mut self, seq: u64, snapshot: Option<SnapshotScreen>) {
         self.seq = self.seq.max(seq);
+        self.scroll_area = None;
         if let Some(snap) = snapshot {
             self.seq = self.seq.max(snap.seq);
             self.active_snapshot = Some(snap);
@@ -2404,6 +2424,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         InteractCheckpoint {
             seq: self.seq,
             snapshot: self.active_snapshot.clone(),
+            scroll_area: self.scroll_area,
         }
     }
 
@@ -2416,6 +2437,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     pub fn restore_checkpoint(&mut self, checkpoint: InteractCheckpoint) {
         self.seq = checkpoint.seq;
         self.active_snapshot = checkpoint.snapshot;
+        self.scroll_area = checkpoint.scroll_area;
         self.restored_unverified = self.active_snapshot.is_some();
     }
 
@@ -2431,6 +2453,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     pub fn invalidate(&mut self) {
         self.active_snapshot = None;
         self.restored_unverified = false;
+        self.scroll_area = None;
     }
 
     fn adopt_raw_screen(&mut self, raw: RawScreen) -> &SnapshotScreen {
@@ -2445,6 +2468,7 @@ impl<B: InteractBackend> InteractEngine<B> {
             })
             .collect();
         self.restored_unverified = false;
+        self.scroll_area = None;
         self.active_snapshot.insert(SnapshotScreen {
             seq: self.seq,
             size: raw.size,
@@ -3157,6 +3181,7 @@ mod tests {
         frame: Frame,
     ) -> InteractElement {
         InteractElement {
+            scrollable: false,
             r#ref: None,
             frame,
             text: (!text.is_empty()).then(|| text.to_string()),
@@ -4925,6 +4950,7 @@ mod tests {
                 size: Some(ScreenSize::new(1080, 2400)),
                 app: Some("com.example.app".to_string()),
                 elements: vec![InteractElement {
+                    scrollable: false,
                     r#ref: None,
                     frame: [100, 200, 400, 100],
                     text: Some("Continue".to_string()),

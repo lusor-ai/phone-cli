@@ -662,6 +662,7 @@ pub fn parse_wda_a11y_tree(tree: &str) -> Vec<InteractElement> {
         let parsed = parse_compressed_tree_tail(tail);
         let text = parsed.label.clone().or(parsed.title).or(parsed.placeholder);
         out.push(InteractElement {
+            scrollable: false,
             r#ref: None,
             frame,
             text,

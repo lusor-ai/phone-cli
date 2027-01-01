@@ -45,6 +45,9 @@ pub struct PersistedSession {
     /// Last active snapshot when still valid across turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotScreen>,
+    /// List the last scroll moved, so a following scroll can start inside it without a read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_area: Option<[i32; 4]>,
 }
 
 /// On-disk form of a [`PersistedSession`].
@@ -59,6 +62,9 @@ struct SessionFile<S> {
     /// Indexes of the clickable elements in `snapshot`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clickable_elements: Vec<usize>,
+    /// Indexes of the scrollable elements in `snapshot`, which `scroll` needs on the next command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scrollable_elements: Vec<usize>,
 }
 
 impl<'a> SessionFile<&'a PersistedSession> {
@@ -66,6 +72,11 @@ impl<'a> SessionFile<&'a PersistedSession> {
         let elements = session.snapshot.iter().flat_map(|snap| &snap.elements);
         Self {
             session,
+            scrollable_elements: elements
+                .clone()
+                .enumerate()
+                .filter_map(|(idx, el)| el.scrollable.then_some(idx))
+                .collect(),
             clickable_elements: elements
                 .enumerate()
                 .filter_map(|(idx, el)| el.clickable.then_some(idx))
@@ -80,6 +91,11 @@ impl SessionFile<PersistedSession> {
             for idx in self.clickable_elements {
                 if let Some(el) = snapshot.elements.get_mut(idx) {
                     el.clickable = true;
+                }
+            }
+            for idx in self.scrollable_elements {
+                if let Some(el) = snapshot.elements.get_mut(idx) {
+                    el.scrollable = true;
                 }
             }
         }
@@ -592,4 +608,35 @@ pub fn save_session(sessions_dir: &Path, session: &PersistedSession) -> Result<(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod scrollable_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn scrollable_flag_survives_a_saved_session() {
+        let session: PersistedSession = serde_json::from_value(serde_json::json!({
+            "key": "k", "platform": "android", "device": "d", "seq": 1,
+            "snapshot": { "seq": 1, "elements": [
+                { "frame": [0, 0, 10, 10], "class": "android.view.View" },
+                { "frame": [0, 0, 10, 10], "class": "android.view.View" }
+            ] }
+        }))
+        .expect("session");
+        let mut session = session;
+        session.snapshot.as_mut().expect("snapshot").elements[1].scrollable = true;
+
+        let saved = serde_json::to_string(&SessionFile::new(&session)).expect("save");
+        let loaded: SessionFile<PersistedSession> = serde_json::from_str(&saved).expect("load");
+        let flags: Vec<bool> = loaded
+            .into_session()
+            .snapshot
+            .expect("snapshot")
+            .elements
+            .iter()
+            .map(|el| el.scrollable)
+            .collect();
+        assert_eq!(flags, [false, true]);
+    }
 }

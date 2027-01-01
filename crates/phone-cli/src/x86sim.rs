@@ -1283,6 +1283,7 @@ fn build_x86sim_element(
             || clickable
             || !raw_role.is_empty());
     keep.then_some(InteractElement {
+        scrollable: false,
         r#ref: None,
         frame,
         text: label,
@@ -1403,6 +1404,7 @@ fn parse_text_snapshot_line(line: &str) -> Option<(String, InteractElement)> {
     Some((
         ref_tok,
         InteractElement {
+            scrollable: false,
             r#ref: None,
             frame: [cx, cy, 1, 1],
             text: label,

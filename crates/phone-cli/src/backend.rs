@@ -22,8 +22,8 @@ use lusor_drivers::humanize::{
 };
 use lusor_drivers::interact::{
     is_android_ime_element, is_chrome_or_ime_only_screen, run_guarded_host_swipe_catch,
-    FillDispatch, Frame, InteractBackend, InteractEngine, InteractError, Point, RawScreen,
-    SnapshotScreen, Target,
+    FillDispatch, Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point,
+    RawScreen, SnapshotScreen, Target,
 };
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use lusor_drivers::wda::{format_rect, WdaStatus};
@@ -498,6 +498,80 @@ pub fn scroll_points_for_direction(
         Direction::Left => Direction::Right,
     };
     swipe_points_for_direction(finger_dir, screen, amount)
+}
+
+/// The vertical list under `x` that holds the main content of the screen.
+///
+/// Apps often mark a full screen wrapper as scrollable around the real list, so a smaller list
+/// wins when it is nearly as tall as the largest one. Short lists and carousels are ignored.
+#[must_use]
+pub(crate) fn main_scroll_list(
+    x: i32,
+    screen: ScreenSize,
+    elements: &[InteractElement],
+) -> Option<[i32; 4]> {
+    let min_height = i32::try_from(screen.height).unwrap_or(i32::MAX) / 3;
+    let area = |&[_, _, width, height]: &[i32; 4]| i64::from(width) * i64::from(height);
+    let lists = elements
+        .iter()
+        .filter(|el| el.scrollable && !el.class.contains("Horizontal"))
+        .map(|el| el.frame)
+        .filter(|&[left, _, width, height]| {
+            height >= min_height && x >= left && x < left.saturating_add(width)
+        });
+    let [_, _, _, largest_height] = lists.clone().max_by_key(area)?;
+    lists
+        .filter(|&[_, _, _, height]| i64::from(height) * 3 >= i64::from(largest_height) * 2)
+        .min_by_key(area)
+}
+
+/// Part of a list's height, at each end, where a scroll should not start. Fixed headers and
+/// footers are often drawn over the ends of a list.
+const LIST_EDGE_INSET: f64 = 0.15;
+
+/// Moves a vertical scroll so that it starts inside the main scrollable list.
+///
+/// A swipe that starts on a fixed header or footer does not scroll, so the scroll silently does
+/// nothing. Only the start matters for which view takes the gesture. The points are returned
+/// unchanged when they already start inside the list, when the swipe is horizontal, or when the
+/// snapshot has no list that is tall enough.
+#[must_use]
+pub(crate) fn scroll_points_inside_list(
+    start: Point,
+    end: Point,
+    screen: ScreenSize,
+    list: Option<[i32; 4]>,
+) -> (Point, Point) {
+    let Some([left, top, width, height]) = list else {
+        return (start, end);
+    };
+    let screen_height = i32::try_from(screen.height).unwrap_or(i32::MAX);
+    // A kept list can be stale, for example after a rotation, so it must still fit the screen.
+    if start.x != end.x
+        || start.y == end.y
+        || start.x < left
+        || start.x >= left.saturating_add(width)
+        || top < 0
+        || top.saturating_add(height) > screen_height
+    {
+        return (start, end);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let inset = (f64::from(height) * LIST_EDGE_INSET).round() as i32;
+    let start_y = start.y.clamp(top + inset, top + height - inset);
+    if start_y == start.y {
+        return (start, end);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let bars = (f64::from(screen_height) * SWIPE_SAFE_VERTICAL_INSET).round() as i32;
+    let end_y = (start_y + (end.y - start.y)).clamp(bars, screen_height - bars);
+    (
+        Point {
+            y: start_y,
+            ..start
+        },
+        Point { y: end_y, ..end },
+    )
 }
 
 /// Gap kept between a scroll and the top edge of the on-screen keyboard.
@@ -4732,6 +4806,7 @@ where
                     cloud_task_id: None,
                     seq: existing.seq,
                     snapshot: None,
+                    scroll_area: None,
                 }
             }
         }
@@ -4744,6 +4819,7 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            scroll_area: None,
         },
     };
 
@@ -4781,6 +4857,7 @@ where
 
     let mut engine = InteractEngine::new(backend);
     engine.restore_persisted(session.seq, session.snapshot.clone());
+    engine.keep_scroll_area(session.scroll_area);
 
     let result = f(&mut engine, &mut session);
 
@@ -4806,6 +4883,7 @@ pub(crate) fn sync_session_after_turn<B: InteractBackend>(
         return false;
     }
     session.seq = engine.seq();
+    session.scroll_area = engine.scroll_area();
     session.snapshot = engine.take_active_snapshot();
     true
 }
@@ -6107,6 +6185,16 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
 ) -> Result<CommandOutput, CliError> {
     let screen = gesture_screen_size(engine);
     let (mut start, mut end) = scroll_points_for_direction(direction, screen, amount);
+    // Uses the last snapshot, or the list the previous scroll moved, so it costs no screen read.
+    let list = if engine.platform() == Platform::Android && start.x == end.x {
+        match engine.active_snapshot() {
+            Some(snapshot) => main_scroll_list(start.x, screen, &snapshot.elements),
+            None => engine.scroll_area(),
+        }
+    } else {
+        None
+    };
+    (start, end) = scroll_points_inside_list(start, end, screen, list);
     if let Some(keyboard) = engine.backend_mut().soft_keyboard_frame() {
         (start, end) =
             scroll_points_above_keyboard(start, end, screen, keyboard).ok_or_else(|| {
@@ -6131,6 +6219,8 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
             .map_err(map_interact_error)?;
         (start, end, None)
     };
+    // The swipe dropped the snapshot. The list itself stays where it is.
+    engine.keep_scroll_area(list);
     let mut payload = json!({
         "action": "scroll",
         "direction": direction.as_str(),
@@ -6837,6 +6927,7 @@ mod tests {
                 }),
                 app: Some("com.example.app".to_string()),
                 elements: vec![InteractElement {
+                    scrollable: false,
                     r#ref: None,
                     frame: [100, 200, 500, 80],
                     text: Some("Message".to_string()),

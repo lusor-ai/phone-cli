@@ -902,6 +902,7 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            scroll_area: None,
         },
     };
 
@@ -1651,6 +1652,7 @@ where
             cloud_task_id: None,
             seq: 0,
             snapshot: None,
+            scroll_area: None,
         },
     };
 

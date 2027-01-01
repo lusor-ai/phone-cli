@@ -1329,6 +1329,7 @@ mod tests {
         clickable: bool,
     ) -> InteractElement {
         InteractElement {
+            scrollable: false,
             r#ref: Some(ref_id.to_string()),
             frame,
             text: text.map(str::to_string),
@@ -2198,6 +2199,7 @@ mod tests {
         let mut elements = raw.elements;
         let vision_idx = elements.len();
         elements.push(InteractElement {
+            scrollable: false,
             r#ref: None,
             frame: [700, 620, 56, 56],
             text: None,
@@ -2264,6 +2266,7 @@ mod tests {
     fn interactive_snapshot_keeps_unselected_sibling_view_tabs() {
         let make_tab =
             |r: &str, desc: &str, frame: [i32; 4], selected: Option<bool>| InteractElement {
+                scrollable: false,
                 r#ref: Some(r.to_string()),
                 class: "android.view.View".to_string(),
                 text: None,
@@ -2412,6 +2415,7 @@ mod tests {
     #[test]
     fn button_resource_id_interactivity_checks_separators_case_and_disabled() {
         let make_text = |id: Option<&str>, disabled: Option<bool>| InteractElement {
+            scrollable: false,
             r#ref: Some("e0".to_string()),
             class: "StaticText".to_string(),
             text: Some("Label".to_string()),
@@ -2470,6 +2474,7 @@ mod tests {
         selected: bool,
     ) -> InteractElement {
         InteractElement {
+            scrollable: false,
             r#ref: Some(r.to_string()),
             class: class.to_string(),
             text: text.map(str::to_string),

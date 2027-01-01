@@ -3381,6 +3381,7 @@ pub fn fuse_ax_and_vision_with_image(
             None
         };
         ax_screen.elements.push(InteractElement {
+            scrollable: false,
             r#ref: None,
             frame: vb.bounds,
             text: vb.text,

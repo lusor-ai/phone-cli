@@ -2185,6 +2185,7 @@ mod tests {
         frame: [i32; 4],
     ) -> InteractElement {
         InteractElement {
+            scrollable: false,
             r#ref: None,
             frame,
             text: text.map(ToString::to_string),

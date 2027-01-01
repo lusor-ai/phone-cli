@@ -87,6 +87,7 @@ impl MockBackend {
             app_name: "com.android.settings".to_string(),
             screen_elements: vec![
                 InteractElement {
+                    scrollable: false,
                     r#ref: None,
                     frame: [0, 0, 1080, 120],
                     text: Some("Settings".to_string()),
@@ -102,6 +103,7 @@ impl MockBackend {
                     clickable: false,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: None,
                     frame: [40, 200, 1000, 120],
                     text: Some("Network & internet".to_string()),
@@ -117,6 +119,7 @@ impl MockBackend {
                     clickable: false,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: None,
                     frame: [40, 360, 1000, 120],
                     text: Some("Search settings".to_string()),
@@ -653,6 +656,7 @@ fn cold_type_res_not_found_preserves_session_and_follow_up_bare_type_omits_false
         cloud_task_id: None,
         seq: focused_snap.seq,
         snapshot: Some(focused_snap.clone()),
+        scroll_area: None,
     };
 
     let mut settling_backend = MockBackend::sample_android();
@@ -705,6 +709,7 @@ fn cold_type_res_not_found_preserves_session_and_follow_up_bare_type_omits_false
 fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshots() {
     let mut chrome_backend = MockBackend::sample_android();
     chrome_backend.screen_elements = vec![InteractElement {
+        scrollable: false,
         r#ref: None,
         frame: [0, 2274, 1080, 126],
         text: None,
@@ -753,6 +758,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
 
     let mut ime_node_backend = MockBackend::sample_android();
     ime_node_backend.screen_elements.push(InteractElement {
+        scrollable: false,
         r#ref: None,
         frame: [0, 1480, 1080, 920],
         text: None,
@@ -1016,6 +1022,7 @@ fn session_persistence_and_locking_work_atomically() {
         cloud_task_id: None,
         seq: 4,
         snapshot: None,
+        scroll_area: None,
     };
     save_session(tmp.path(), &session).expect("save");
     let loaded = load_session_optional(tmp.path(), &key)
@@ -1194,6 +1201,7 @@ fn saved_session_keeps_clickable_edge_row_in_ref_continuity_check() {
         cloud_task_id: None,
         seq: 1,
         snapshot: Some(turn1.state().expect("turn1 state")),
+        scroll_area: None,
     };
     let tmp = tempfile::tempdir().expect("tempdir");
     save_session(tmp.path(), &session).expect("save");
@@ -1457,6 +1465,7 @@ fn cdp_http_and_websocket_eval_against_local_mock() {
 #[test]
 fn interactive_filter_ignores_false_android_checked_selected_flags() {
     let layout = InteractElement {
+        scrollable: false,
         r#ref: Some("e0".to_string()),
         frame: [0, 0, 1080, 2400],
         text: None,
@@ -1472,6 +1481,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         clickable: false,
     };
     let button = InteractElement {
+        scrollable: false,
         r#ref: Some("e1".to_string()),
         frame: [10, 10, 100, 44],
         text: Some("Save".to_string()),
@@ -1487,6 +1497,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         clickable: false,
     };
     let selected_text = InteractElement {
+        scrollable: false,
         r#ref: Some("e2".to_string()),
         frame: [10, 60, 100, 44],
         text: Some("Tab".to_string()),
@@ -2458,6 +2469,7 @@ fn wrapped_label_preserves_existing_text_and_descriptions() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrappers() {
     use lusor_drivers::interact::SnapshotScreen;
     use lusor_drivers::uiautomator::parse_uiautomator_hierarchy;
@@ -2534,6 +2546,7 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
     assert_eq!(refs, vec!["e2", "e3", "e4", "e5"]);
 
     let ios_text_view = InteractElement {
+        scrollable: false,
         r#ref: Some("e0".to_string()),
         frame: [0, 0, 300, 120],
         text: Some("Notes".to_string()),
@@ -2549,6 +2562,7 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         clickable: false,
     };
     let inert_text_view = InteractElement {
+        scrollable: false,
         r#ref: Some("e1".to_string()),
         frame: [0, 0, 300, 44],
         text: Some("Header".to_string()),
@@ -3611,6 +3625,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
         app: Some("com.apple.Preferences".to_string()),
         elements: vec![
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e0".to_string()),
                 frame: [0, 0, 390, 844],
                 text: None,
@@ -3626,6 +3641,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 clickable: false,
             },
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e1".to_string()),
                 frame: [16, 40, 200, 30],
                 text: Some("Settings".to_string()),
@@ -3641,6 +3657,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 clickable: false,
             },
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e2".to_string()),
                 frame: [16, 40, 200, 30],
                 text: Some("Settings".to_string()),
@@ -3656,6 +3673,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 clickable: false,
             },
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e3".to_string()),
                 frame: [16, 100, 358, 44],
                 text: Some("Wi-Fi".to_string()),
@@ -3671,6 +3689,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 clickable: false,
             },
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e4".to_string()),
                 frame: [16, 160, 358, 44],
                 text: Some("Bluetooth".to_string()),
@@ -4818,6 +4837,7 @@ fn map_record_live_polling_infers_transitions_and_flushes_atomically() {
     }
 
     let make_el = |text: &str, class: &str, id: &str, y: i32| InteractElement {
+        scrollable: false,
         r#ref: None,
         frame: [40, y, 900, 100],
         text: Some(text.to_string()),
@@ -4938,6 +4958,7 @@ fn walk_bfs_denylist_dry_run_and_checkpoint_resume() {
 
         fn elements_for(screen: ScreenId) -> Vec<InteractElement> {
             let mk = |text: &str, class: &str, id: &str, y: i32| InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [40, y, 900, 80],
                 text: Some(text.to_string()),
@@ -5708,6 +5729,7 @@ fn walk_replay_aborts_on_wrong_screen_wrong_app_denylist_or_switch_control() {
     }
 
     let mk = |text: &str, class: &str, id: &str, y: i32| InteractElement {
+        scrollable: false,
         r#ref: None,
         frame: [40, y, 900, 80],
         text: Some(text.to_string()),
@@ -6585,6 +6607,7 @@ impl MockLiveDevice {
             screen_size: ScreenSize::new(390, 844),
             app_name: "com.apple.Preferences".to_string(),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [16, 120, 358, 44],
                 text: Some("Wi-Fi".to_string()),
@@ -7456,6 +7479,7 @@ fn make_record_screen(
     extra: Vec<InteractElement>,
 ) -> SnapshotScreen {
     let mut elements = vec![InteractElement {
+        scrollable: false,
         r#ref: Some("e0".to_string()),
         frame: [0, 0, i32::try_from(width).unwrap_or(1080), 120],
         text: Some(title.to_string()),
@@ -7628,6 +7652,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
     let out_dir = tmp.path().join("session-rec");
 
     let btn_wifi = InteractElement {
+        scrollable: false,
         r#ref: Some("e1".to_string()),
         frame: [40, 200, 1000, 120],
         text: Some("Network & internet".to_string()),
@@ -7643,6 +7668,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         clickable: false,
     };
     let btn_shop = InteractElement {
+        scrollable: false,
         r#ref: Some("e1".to_string()),
         frame: [40, 220, 1000, 120],
         text: Some("Cart".to_string()),
@@ -8033,6 +8059,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
         844,
         vec![
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e1".to_string()),
                 frame: [16, 140, 358, 44],
                 text: Some(format!(
@@ -8050,6 +8077,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 clickable: false,
             },
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e2".to_string()),
                 frame: [16, 200, 358, 44],
                 text: Some("MyIosPass99!".to_string()),
@@ -8065,6 +8093,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 clickable: false,
             },
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e3".to_string()),
                 frame: [16, 260, 358, 44],
                 text: Some("HunterTwo99!".to_string()),
@@ -8080,6 +8109,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 clickable: false,
             },
             InteractElement {
+                scrollable: false,
                 r#ref: Some("e4".to_string()),
                 frame: [16, 320, 358, 44],
                 text: Some("Reset password".to_string()),
@@ -8766,6 +8796,7 @@ fn record_sanitize_redacts_quoted_password_values_and_json_keys() {
         390,
         844,
         vec![InteractElement {
+            scrollable: false,
             r#ref: Some("e1".to_string()),
             frame: [16, 140, 358, 44],
             text: Some(r#"password="QuotedSecret1" password: 'SingleQuoted2'"#.to_string()),
@@ -8978,6 +9009,7 @@ fn record_sanitize_redacts_multiline_json_quoted_passwords() {
         390,
         844,
         vec![InteractElement {
+            scrollable: false,
             r#ref: Some("e1".to_string()),
             frame: [16, 140, 358, 44],
             text: Some("\"password\":\r\n  \"MultiSecret2\"".to_string()),
@@ -12468,6 +12500,7 @@ fn snapshot_screenshot_attachment_png_dimensions_and_mcp_image_content() {
         size: Some(ScreenSize::new(320, 640)),
         app: Some("com.android.settings".to_string()),
         elements: vec![InteractElement {
+            scrollable: false,
             r#ref: Some("e0".to_string()),
             frame: [10, 20, 100, 40],
             text: Some("Wi-Fi".to_string()),
@@ -17841,6 +17874,7 @@ mod daemon_and_android_dex_tests {
                 app: Some("com.android.settings".to_string()),
                 elements: vec![
                     InteractElement {
+                        scrollable: false,
                         r#ref: None,
                         frame: [40, 120, 400, 100],
                         text: Some("Network".to_string()),
@@ -17856,6 +17890,7 @@ mod daemon_and_android_dex_tests {
                         clickable: false,
                     },
                     InteractElement {
+                        scrollable: false,
                         r#ref: None,
                         frame: [40, 260, 800, 100],
                         text: Some("Search".to_string()),
@@ -19002,6 +19037,7 @@ mod daemon_and_android_dex_tests {
                 size: Some(ScreenSize::new(1080, 2400)),
                 app: Some("com.example.demo".to_string()),
                 elements: vec![InteractElement {
+                    scrollable: false,
                     r#ref: None,
                     frame: [100, 200, 200, 60],
                     text: Some("Continue".to_string()),
@@ -21426,6 +21462,7 @@ mod vision_hybrid_tests {
         assert!((box_iou([0, 0, 50, 50], [100, 100, 50, 50]) - 0.0).abs() < 1e-6);
 
         let ax_btn = InteractElement {
+            scrollable: false,
             r#ref: None,
             frame: [20, 60, 100, 40],
             text: Some("Settings".to_string()),
@@ -21626,6 +21663,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
             app: Some("com.example.app".to_string()),
             elements: vec![
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e0".to_string()),
                     frame: [30, 60, 140, 44],
                     text: Some("Submit".to_string()),
@@ -21641,6 +21679,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     clickable: false,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e1".to_string()),
                     frame: [10, 280, 60, 30],
                     text: None,
@@ -21807,6 +21846,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
             size: Some(ScreenSize::new(160, 200)),
             app: Some("com.example.game".to_string()),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: Some("e0".to_string()),
                 frame: [20, 40, 120, 40],
                 text: None,
@@ -22330,6 +22370,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
             size: Some(ScreenSize::new(240, 400)),
             app: Some("com.example.canvas".to_string()),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [10, 10, 100, 30],
                 text: Some("Home".to_string()),
@@ -24670,6 +24711,7 @@ fn macos_host_gating_and_phone_auto_selection_isolation() {
         cloud_task_id: None,
         seq: 2,
         snapshot: None,
+        scroll_area: None,
     };
     save_session(tmp.path(), &sess).expect("save macos session");
     let loaded = load_session_optional(tmp.path(), &key)
@@ -29727,4 +29769,118 @@ adb-R52W999999B-xY7zQr._adb-tls-connect._tcp   device product:gta9p model:SM_X11
     assert_eq!(err.code, "device_required");
     assert!(err.message.ends_with("pass --device <id-or-name>"));
     assert!(!err.message.contains("--platform"));
+}
+
+fn scroll_list(class: &str, frame: [i32; 4]) -> lusor_drivers::interact::InteractElement {
+    let mut el: lusor_drivers::interact::InteractElement =
+        serde_json::from_value(serde_json::json!({ "frame": frame, "class": class }))
+            .expect("element");
+    el.scrollable = true;
+    el
+}
+
+#[test]
+fn scroll_starts_inside_the_list() {
+    let screen = ScreenSize::new(1080, 2400);
+    let results = [
+        scroll_list("android.widget.HorizontalScrollView", [0, 567, 1080, 84]),
+        scroll_list("android.view.View", [0, 672, 1080, 1665]),
+    ];
+    let sheet = [scroll_list("android.view.View", [0, 262, 1080, 2075])];
+    let run = |direction, amount, elements: &[lusor_drivers::interact::InteractElement]| {
+        let (start, end) = scroll_points_for_direction(direction, screen, amount);
+        (
+            (start, end),
+            crate::backend::scroll_points_inside_list(
+                start,
+                end,
+                screen,
+                crate::backend::main_scroll_list(start.x, screen, elements),
+            ),
+        )
+    };
+
+    // The default scroll up started on the fixed search header, above the list.
+    let (before, after) = run(Direction::Up, 0.6, &results);
+    assert!(before.0.y < 672);
+    assert_eq!(after.0.y, 922);
+    assert!(after.1.y > after.0.y);
+
+    // A long scroll down started on the Done bar drawn over the end of the sheet.
+    let (before, after) = run(Direction::Down, 0.8, &sheet);
+    assert!(before.0.y > 2026);
+    assert_eq!(after.0.y, 2026);
+    assert!(after.1.y < after.0.y);
+
+    // A scrollable wrapper around the whole screen does not hide the real list.
+    let wrapped = [
+        scroll_list("android.widget.ScrollView", [0, 0, 1080, 2400]),
+        results[1].clone(),
+    ];
+    let (_, after) = run(Direction::Up, 0.6, &wrapped);
+    assert_eq!(after.0.y, 922);
+
+    // A short list inside a long page does not take over from the page.
+    let page = [
+        scroll_list("android.widget.ScrollView", [0, 0, 1080, 2400]),
+        scroll_list("android.view.View", [0, 1500, 1080, 820]),
+    ];
+    let (before, after) = run(Direction::Up, 0.6, &page);
+    assert_eq!(before, after);
+
+    // Scrolls that already start inside the list, and screens without one, are unchanged.
+    let (before, after) = run(Direction::Down, 0.6, &results);
+    assert_eq!(before, after);
+    let (before, after) = run(Direction::Up, 0.6, &results[..1]);
+    assert_eq!(before, after);
+    let (before, after) = run(Direction::Right, 0.6, &results);
+    assert_eq!(before, after);
+}
+
+fn results_list_phone() -> InteractEngine<MockBackend> {
+    InteractEngine::new(MockBackend {
+        screen_elements: vec![scroll_list("android.view.View", [0, 672, 1080, 1665])],
+        ..MockBackend::sample_android()
+    })
+}
+
+#[test]
+fn a_second_scroll_without_a_read_still_starts_inside_the_list() {
+    let mut engine = results_list_phone();
+    let _ = execute_engine_snapshot(&mut engine, false).expect("snap");
+    execute_engine_scroll(&mut engine, Direction::Down, 0.6).expect("down");
+    execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("up");
+    execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("up again");
+
+    assert_eq!(engine.backend().reads, 1, "scrolling reads nothing extra");
+    let starts: Vec<i32> = engine.backend().swipes.iter().map(|s| s.0.y).collect();
+    assert_eq!(starts, [1920, 922, 922]);
+}
+
+#[test]
+fn another_action_or_a_new_screen_forgets_the_kept_list() {
+    let mut engine = results_list_phone();
+    let _ = execute_engine_snapshot(&mut engine, false).expect("snap");
+    execute_engine_scroll(&mut engine, Direction::Down, 0.6).expect("down");
+    execute_engine_press(&mut engine, "back").expect("back");
+    assert_eq!(engine.scroll_area(), None);
+    execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("up");
+    assert_eq!(engine.backend().swipes[1].0.y, 480);
+
+    let _ = execute_engine_snapshot(&mut engine, false).expect("snap");
+    execute_engine_scroll(&mut engine, Direction::Down, 0.6).expect("down");
+    engine.backend_mut().screen_elements.clear();
+    let _ = execute_engine_snapshot(&mut engine, false).expect("new screen");
+    execute_engine_scroll(&mut engine, Direction::Up, 0.6).expect("up");
+    assert_eq!(engine.backend().swipes[3].0.y, 480);
+}
+
+#[test]
+fn a_kept_list_that_no_longer_fits_the_screen_is_ignored() {
+    // Bounds from a portrait screen, used after the phone turned sideways.
+    let screen = ScreenSize::new(2400, 1080);
+    let (start, end) = scroll_points_for_direction(Direction::Up, screen, 0.6);
+    let moved =
+        crate::backend::scroll_points_inside_list(start, end, screen, Some([0, 672, 2400, 1665]));
+    assert_eq!(moved, (start, end));
 }

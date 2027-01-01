@@ -4606,6 +4606,7 @@ mod tests {
             app: Some("com.example.music".to_string()),
             elements: vec![
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e0".to_string()),
                     frame: [0, 0, 1080, 72],
                     text: None,
@@ -4621,6 +4622,7 @@ mod tests {
                     clickable: false,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e1".to_string()),
                     frame: [0, 96, 144, 144],
                     text: None,
@@ -4636,6 +4638,7 @@ mod tests {
                     clickable: true,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e2".to_string()),
                     frame: [168, 124, 620, 84],
                     text: Some("Create account".to_string()),
@@ -4651,6 +4654,7 @@ mod tests {
                     clickable: false,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e3".to_string()),
                     frame: [64, 520, 952, 132],
                     text: Some("Email".to_string()),
@@ -4666,6 +4670,7 @@ mod tests {
                     clickable: true,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e4".to_string()),
                     frame: [64, 720, 952, 132],
                     text: Some("Next".to_string()),

@@ -135,6 +135,7 @@ impl InteractBackend for RecordingMockBackend {
             size: Some(ScreenSize::new(390, 844)),
             app: Some("com.example.app".to_string()),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [100, 200, 60, 40],
                 text: Some("Continue".to_string()),
@@ -1483,6 +1484,7 @@ impl crate::ios_native::IosNativeBackend for GuardedIosMock {
             size: Some(ScreenSize::new(390, 844)),
             app: Some("com.example.app".to_string()),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [170, 200, 60, 40],
                 text: Some("Follow".to_string()),
@@ -1549,6 +1551,7 @@ fn host_fallback_swipe_catch_skips_hold_on_actionable_controls() {
             size: Some(ScreenSize::new(390, 844)),
             app: Some("com.example.app".to_string()),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [100, 200, 60, 40],
                 text: Some("Subscribe".to_string()),
@@ -1597,6 +1600,7 @@ fn host_fallback_swipe_catch_skips_hold_on_actionable_controls() {
             size: Some(ScreenSize::new(390, 844)),
             app: Some("com.example.app".to_string()),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [100, 200, 60, 40],
                 text: Some("Wi-Fi".to_string()),
@@ -1810,6 +1814,7 @@ fn host_swipe_catch_treats_empty_or_zero_frame_screen_as_not_readable() {
             size: Some(ScreenSize::new(390, 844)),
             app: Some("com.example.app".to_string()),
             elements: vec![InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame: [0, 0, 0, 0],
                 text: Some("Ghost".to_string()),

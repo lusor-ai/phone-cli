@@ -1322,6 +1322,7 @@ fn collect_vphone_elements(node: &Value, out: &mut Vec<InteractElement>) {
                 || !raw_role.is_empty());
         if keep {
             out.push(InteractElement {
+                scrollable: false,
                 r#ref: None,
                 frame,
                 text: label,

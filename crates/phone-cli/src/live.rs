@@ -4556,6 +4556,7 @@ mod tests {
                 }),
                 app: Some("com.example.app".to_string()),
                 elements: vec![InteractElement {
+                    scrollable: false,
                     r#ref: None,
                     frame: [100, 200, 500, 80],
                     text: Some("Message".to_string()),

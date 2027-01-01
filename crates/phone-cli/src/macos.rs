@@ -1351,6 +1351,7 @@ pub fn parse_snapshot_response(value: &Value) -> Result<RawScreen, CliError> {
         }
 
         elements.push(InteractElement {
+            scrollable: false,
             r#ref: None,
             frame,
             text,

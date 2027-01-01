@@ -1075,6 +1075,8 @@ struct DaemonSnapshotScreenWire {
     screen: SnapshotScreen,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clickable_flags: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scrollable_flags: Vec<bool>,
     platform: Platform,
 }
 
@@ -1085,9 +1087,15 @@ impl DaemonSnapshotScreenWire {
         } else {
             Vec::new()
         };
+        let scrollable_flags = if screen.elements.iter().any(|el| el.scrollable) {
+            screen.elements.iter().map(|el| el.scrollable).collect()
+        } else {
+            Vec::new()
+        };
         Self {
             screen,
             clickable_flags,
+            scrollable_flags,
             platform,
         }
     }
@@ -1095,6 +1103,9 @@ impl DaemonSnapshotScreenWire {
     fn into_screen_and_platform(mut self) -> (SnapshotScreen, Platform) {
         for (el, clickable) in self.screen.elements.iter_mut().zip(self.clickable_flags) {
             el.clickable = clickable;
+        }
+        for (el, scrollable) in self.screen.elements.iter_mut().zip(self.scrollable_flags) {
+            el.scrollable = scrollable;
         }
         (self.screen, self.platform)
     }
@@ -3014,6 +3025,7 @@ fn run_warm_session_actor(
                 cloud_task_id: None,
                 seq: session.engine.seq(),
                 snapshot: session.engine.active_snapshot().cloned(),
+                scroll_area: session.engine.scroll_area(),
             };
             match save_session(&state.sessions_dir, &persisted) {
                 Ok(()) => response,
@@ -4038,6 +4050,7 @@ fn parse_legacy_snapshot_json(
                 })?;
         }
         elements.push(InteractElement {
+            scrollable: false,
             r#ref: item
                 .get("ref")
                 .and_then(Value::as_str)
@@ -4450,6 +4463,7 @@ mod tests {
             app: Some("com.example.shop".to_string()),
             elements: vec![
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e0".to_string()),
                     frame: [0, 100, 1080, 120],
                     text: Some("Home".to_string()),
@@ -4465,6 +4479,7 @@ mod tests {
                     clickable: false,
                 },
                 InteractElement {
+                    scrollable: false,
                     r#ref: Some("e1".to_string()),
                     frame: [40, 2000, 200, 100],
                     text: None,
