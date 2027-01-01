@@ -1482,6 +1482,21 @@ fn normalize_words(raw: &str) -> String {
     out.to_lowercase()
 }
 
+/// Folds the two Turkish forms of i onto ASCII `i`.
+///
+/// Unicode lowercasing turns `İ` (U+0130) into `i` plus a combining dot above (U+0307), so
+/// `İptal` becomes `i\u{307}ptal` and does not equal `iptal`. It also turns ASCII `I` into `i`,
+/// so `KALDIR` becomes `kaldir` and does not equal `kaldır`. Dropping the combining dot and
+/// mapping dotless `ı` to `i` makes these spellings compare equal.
+///
+/// Text and description selectors call this only after ordinary matching finds nothing, so
+/// labels that already match keep their exact result. The `phone walk` denylist applies it to
+/// every label.
+#[must_use]
+pub fn fold_turkish_i(normalized: &str) -> String {
+    normalized.replace("i\u{307}", "i").replace('ı', "i")
+}
+
 fn validate_engine_text(text: &str, verb: &str) -> Result<(), InteractError> {
     if text.is_empty() {
         return Err(InteractError::InvalidTarget(format!(
@@ -1986,7 +2001,7 @@ pub fn match_elements<'a>(
     if want.is_empty() {
         return Vec::new();
     }
-    let text_matches = |candidate: Option<&String>| -> bool {
+    let text_matches = |candidate: Option<&String>, turkish_i: bool| -> bool {
         let Some(raw) = candidate else {
             return false;
         };
@@ -1994,30 +2009,43 @@ pub fn match_elements<'a>(
         if norm.is_empty() {
             return false;
         }
+        let (norm, want) = if turkish_i {
+            (fold_turkish_i(&norm), fold_turkish_i(&want))
+        } else {
+            (norm, want.clone())
+        };
         if selector.exact {
             norm == want
         } else {
             norm.contains(&want)
         }
     };
-
-    match selector.kind {
-        SelectorKind::Text => elements
-            .iter()
-            .filter(|el| text_matches(el.text.as_ref()))
-            .collect(),
-        SelectorKind::Desc => {
+    let find_text_or_desc = |turkish_i: bool| -> Vec<&'a InteractElement> {
+        if selector.kind == SelectorKind::Desc {
             let by_desc: Vec<&InteractElement> = elements
                 .iter()
-                .filter(|el| text_matches(el.desc.as_ref()))
+                .filter(|el| text_matches(el.desc.as_ref(), turkish_i))
                 .collect();
             if !by_desc.is_empty() {
                 return by_desc;
             }
-            elements
-                .iter()
-                .filter(|el| text_matches(el.text.as_ref()))
-                .collect()
+        }
+        elements
+            .iter()
+            .filter(|el| text_matches(el.text.as_ref(), turkish_i))
+            .collect()
+    };
+
+    match selector.kind {
+        SelectorKind::Text | SelectorKind::Desc => {
+            let primary = find_text_or_desc(false);
+            // Retry with Turkish i folding only after the ordinary lookup, including the
+            // desc-to-text fallback, finds nothing.
+            if primary.is_empty() {
+                find_text_or_desc(true)
+            } else {
+                primary
+            }
         }
         SelectorKind::Res => {
             let id_suffix = format!(":id/{want}");
@@ -2917,6 +2945,59 @@ mod tests {
             el.frame_center(Some(ScreenSize::new(1080, 2400))),
             Some(Point { x: 12, y: 23 })
         );
+    }
+
+    #[test]
+    fn turkish_i_fallback_matches_dotted_and_dotless_i() {
+        let el = |label| sample_el(label, Some(label), Some(label), "Button", [0, 0, 10, 10]);
+        for (label, query) in [
+            ("İptal", "iptal"),
+            ("İzin ver", "izin ver"),
+            ("iptal", "İPTAL"),
+            ("I\u{307}zin ver", "izin ver"),
+            ("KALDIR", "kaldır"),
+            ("SATIN AL", "satın al"),
+            ("Kayıt ol", "KAYIT OL"),
+            ("Işık", "ışık"),
+        ] {
+            let els = [el(label)];
+            assert_eq!(
+                match_elements(&els, &Selector::text(query)).len(),
+                1,
+                "{label:?} should match {query:?}"
+            );
+            assert_eq!(match_elements(&els, &Selector::desc(query)).len(), 1);
+            assert!(match_elements(&els, &Selector::res(query)).is_empty());
+        }
+
+        let mut substring = Selector::text("iptal");
+        substring.exact = false;
+        assert_eq!(match_elements(&[el("Şimdi İptal et")], &substring).len(), 1);
+    }
+
+    #[test]
+    fn turkish_i_fallback_keeps_ordinary_matches() {
+        let el = |label| sample_el(label, Some(label), Some(label), "Button", [0, 0, 10, 10]);
+        // Both spellings on screen: each query still resolves to its own label.
+        let els = [el("sık"), el("sik")];
+        for label in ["sik", "sık"] {
+            let hits = match_elements(&els, &Selector::text(label));
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].text.as_deref(), Some(label));
+        }
+        // A desc selector whose ordinary lookup falls back to text keeps that text match.
+        let mixed = [
+            sample_el("iptal", None, None, "Button", [0, 0, 10, 10]),
+            sample_el("", Some("İptal"), None, "Button", [0, 50, 10, 10]),
+        ];
+        let hits = match_elements(&mixed, &Selector::desc("iptal"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].text.as_deref(), Some("iptal"));
+
+        // Unrelated labels stay unmatched, and a combining dot after another letter is kept.
+        assert!(match_elements(&[el("Cancel")], &Selector::text("can")).is_empty());
+        assert!(match_elements(&[el("a\u{307}")], &Selector::text("a")).is_empty());
+        assert!(match_elements(&[el("İptal")], &Selector::text("ipt")).is_empty());
     }
 
     #[test]

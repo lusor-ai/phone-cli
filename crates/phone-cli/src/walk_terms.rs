@@ -179,6 +179,15 @@ fn holds_term(hay: &str, term: &Term) -> bool {
         if term.anywhere {
             return true;
         }
+        // `şifre` is a stem, so it also matches inside `şifreleme` (encryption), which is not
+        // a password prompt. Skip that occurrence; other occurrences are still checked.
+        if found == "şifre"
+            && hay[at..]
+                .strip_prefix("şifreleme")
+                .is_some_and(|tail| tail.chars().next().is_none_or(is_break))
+        {
+            return false;
+        }
         let starts = hay[..at].chars().next_back().is_none_or(is_break);
         let ends = !term.whole_word || hay[at + found.len()..].chars().next().is_none_or(is_break);
         starts && ends
@@ -187,8 +196,11 @@ fn holds_term(hay: &str, term: &Term) -> bool {
 
 /// Lowercases and unifies apostrophes and the Bengali letters that have two encodings.
 fn fold(raw: &str) -> String {
-    raw.trim()
-        .to_lowercase()
+    let lowered = raw.trim().to_lowercase();
+    // Turkish İ lowercases to i plus U+0307, and ASCII I lowercases to i instead of ı, so
+    // uppercase labels such as SİL, KALDIR and SATIN AL would miss the terms sil, kaldır and
+    // satın al. Fold both forms onto i, for labels and for the terms themselves.
+    lusor_drivers::interact::fold_turkish_i(&lowered)
         .replace(['\u{2018}', '\u{2019}', '\u{02BC}'], "'")
         .replace('\u{09DF}', "\u{09AF}\u{09BC}")
         .replace('\u{09DC}', "\u{09A1}\u{09BC}")
@@ -279,8 +291,37 @@ pub(crate) fn match_resource_id(id: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{match_resource_id, ANDROID_LABELS, LOCALIZED_DENYLIST};
+    use super::{match_localized_term, match_resource_id, ANDROID_LABELS, LOCALIZED_DENYLIST};
     use crate::walk::{match_denylist_term, WALK_DENYLIST};
+
+    #[test]
+    fn turkish_uppercase_i_labels_match_denylist() {
+        for (label, expected) in [
+            ("SİL", "delete"),
+            ("HESABI SİL", "delete"),
+            ("KALDIR", "delete"),
+            ("SATIN AL", "buy"),
+            ("ŞİFRE", "password"),
+        ] {
+            assert_eq!(match_localized_term(label), Some(expected), "{label}");
+        }
+        assert_eq!(match_localized_term("SİLGİ"), None);
+    }
+
+    #[test]
+    fn turkish_encryption_is_not_a_password_prompt() {
+        assert_eq!(match_localized_term("Şifreleme ve kimlik bilgileri"), None);
+        assert_eq!(
+            match_localized_term("Ağ türü, şifreleme, bildirim kontrolleri"),
+            None
+        );
+        assert_eq!(match_localized_term("ŞİFRELEME"), None);
+        assert_eq!(
+            match_localized_term("Şifreleme: şifre gir"),
+            Some("password")
+        );
+        assert_eq!(match_localized_term("Şifrenizi girin"), Some("password"));
+    }
 
     #[test]
     fn dangerous_controls_are_skipped_in_other_languages() {
