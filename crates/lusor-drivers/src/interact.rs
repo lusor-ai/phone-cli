@@ -279,6 +279,25 @@ fn ends_with_ascii_ignore_case(haystack: &str, suffix: &str) -> bool {
     h.len() >= s.len() && h[h.len() - s.len()..].eq_ignore_ascii_case(s)
 }
 
+// A navigation drawer intercepts touches even in the gaps between its rows.
+// Android can clip the panel above system bars (2187 of 2400 px on Galaxy M32).
+fn is_android_drawer_panel(el: &InteractElement, screen: Option<(f64, f64)>) -> bool {
+    let Some((width, height)) = screen else {
+        return false;
+    };
+    let [x, y, w, h] = el.frame.map(f64::from);
+    el.class == "android.widget.FrameLayout"
+        && matches!(
+            el.id.as_deref().and_then(|id| id.rsplit_once(":id/")),
+            Some((_, "drawer_content" | "hub_drawer_content"))
+        )
+        && y == 0.0
+        && h >= 0.90 * height
+        && h <= height
+        && w < width
+        && (x == 0.0 || (x + w - width).abs() < 1.0)
+}
+
 fn is_non_interactive_layout_container(el: &InteractElement) -> bool {
     const PASS_THROUGH_SUFFIXES: &[&str] = &[
         "layout",
@@ -540,6 +559,7 @@ fn build_occluder_meta(
             let interactive = !system_bar && is_interactive_occluder(el);
             let can_occlude = !system_bar
                 && (interactive
+                    || is_android_drawer_panel(el, screen_size)
                     || (!is_non_interactive_layout_container(el)
                         && has_non_empty_occluder_label(el)));
             Some(OccluderMeta {
@@ -583,7 +603,8 @@ fn occluder_rank(
 /// `elements[idx]`'s center while excluding contained descendants, co-located identical-bounds
 /// layers (1 px tolerance), full-screen backdrop scrims, transparent system bar chrome, unlabeled
 /// non-interactive wrappers, plain Android views with only a resource id, non-interactive Android
-/// layout containers, and transparent pass-through iOS containers. On iOS, clear opaque bars and
+/// layout containers other than side drawer panels, and transparent pass-through iOS containers.
+/// On iOS, clear opaque bars and
 /// overlays (`Toolbar`, `NavigationBar`, `TabBar`, `Alert`, `Sheet`) and interactive controls count
 /// as occluders. When multiple overlays cover the center, prefers the smallest-area interactive
 /// match (breaking ties toward the later paint-order index).
@@ -4348,6 +4369,51 @@ mod tests {
             vec![("e0".to_string(), 1, Point { x: 300, y: 250 })]
         );
         assert_eq!(engine.backend().coord_taps, vec![Point { x: 12, y: 34 }]);
+    }
+
+    #[test]
+    fn gmail_drawer_covers_compose_between_rows() {
+        let screen = Some((1080.0, 2400.0));
+        let compose = sample_el(
+            "Compose",
+            None,
+            Some("com.google.android.gm:id/compose_button"),
+            "android.widget.Button",
+            [629, 1263, 383, 158],
+        );
+        let drawer = sample_el(
+            "",
+            None,
+            Some("com.google.android.gm:id/drawer_content"),
+            "android.widget.FrameLayout",
+            [0, 0, 855, 2400],
+        );
+        let mut elements = vec![compose, drawer];
+        assert_eq!(compute_occluders(&elements, screen)[0], Some(1));
+        assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(1));
+        let mut row = sample_el(
+            "",
+            Some("Important"),
+            None,
+            "android.widget.LinearLayout",
+            [0, 1244, 855, 136],
+        );
+        row.clickable = true;
+        elements.push(row);
+        assert_eq!(compute_occluders(&elements, screen)[0], Some(2));
+        elements.pop();
+        elements[1].frame = [0, 0, 855, 2187];
+        assert_eq!(compute_occluders(&elements, screen)[0], Some(1));
+        elements[1].frame = [0, 0, 700, 2400];
+        assert_eq!(compute_occluders(&elements, screen)[0], None);
+        elements[1].frame = [225, 0, 855, 2400];
+        elements[1].id = Some("com.google.android.gm:id/hub_drawer_content".into());
+        assert_eq!(compute_occluders(&elements, screen)[0], Some(1));
+        elements[1].frame = [225, 100, 855, 2000];
+        assert_eq!(compute_occluders(&elements, screen)[0], None);
+        elements[1].frame = [0, 0, 855, 2400];
+        elements[1].id = Some("com.example:id/content".into());
+        assert_eq!(compute_occluders(&elements, screen)[0], None);
     }
 
     #[test]
