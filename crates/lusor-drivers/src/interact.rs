@@ -1476,6 +1476,9 @@ fn normalize_words(raw: &str) -> String {
         }
         match ch {
             '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' => out.push('-'),
+            // System dialogs spell labels such as "Don't allow" with U+2019, while agents and
+            // skills type the ASCII apostrophe.
+            '\u{2018}' | '\u{2019}' | '\u{02BC}' => out.push('\''),
             other => out.push(other),
         }
     }
@@ -3119,6 +3122,55 @@ mod tests {
             match_elements(&normal_els, &Selector::text("Bluetooth")).len(),
             0
         );
+    }
+
+    #[test]
+    fn folds_typographic_apostrophes_in_text_and_desc_selectors() {
+        for apostrophe in ['\u{2018}', '\u{2019}', '\u{02BC}'] {
+            let text_label = format!("Don{apostrophe}t allow");
+            let desc_label = format!("Don{apostrophe}t save");
+            let els = vec![
+                sample_el(&text_label, None, None, "Button", [0, 0, 100, 40]),
+                sample_el("", Some(&desc_label), None, "Button", [0, 50, 100, 40]),
+            ];
+
+            assert_eq!(
+                match_elements(&els, &Selector::text("Don't allow")).len(),
+                1,
+                "ASCII apostrophe --text should match U+{:04X}",
+                u32::from(apostrophe)
+            );
+            assert_eq!(
+                match_elements(&els, &Selector::text("don't").with_exact(false)).len(),
+                1,
+                "substring --text should match U+{:04X}",
+                u32::from(apostrophe)
+            );
+            assert_eq!(
+                match_elements(&els, &Selector::desc("Don't save")).len(),
+                1,
+                "ASCII apostrophe --desc should match U+{:04X}",
+                u32::from(apostrophe)
+            );
+            assert_eq!(match_elements(&els, &Selector::text("Dont allow")).len(), 0);
+
+            let ascii_els = vec![
+                sample_el("Don't allow", None, None, "Button", [0, 0, 100, 40]),
+                sample_el("", Some("Don't save"), None, "Button", [0, 50, 100, 40]),
+            ];
+            assert_eq!(
+                match_elements(&ascii_els, &Selector::text(&text_label)).len(),
+                1,
+                "U+{:04X} in --text selector should match ASCII apostrophe label",
+                u32::from(apostrophe)
+            );
+            assert_eq!(
+                match_elements(&ascii_els, &Selector::desc(&desc_label)).len(),
+                1,
+                "U+{:04X} in --desc selector should match ASCII apostrophe label",
+                u32::from(apostrophe)
+            );
+        }
     }
 
     #[test]
