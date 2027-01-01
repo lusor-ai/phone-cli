@@ -31,11 +31,12 @@ use lusor_drivers::adb::{
     android_media_session_dispatch_cmd, android_permission_prompt_type_error,
     classify_android_form_factor, clipboard_unsupported_reason, encode_adb_text_args,
     is_android_permission_prompt, media_session_dispatch_failed, parse_current_display_size,
-    parse_foreground_activity, parse_foreground_package, parse_pm_path_installed,
-    parse_pm_uninstall_succeeded, parse_soft_keyboard_frame, parse_text_input_connected,
-    validate_android_text, validate_open_url, validate_package_name, AdbConnection, AdbDevice,
-    AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
-    ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND, ASCII_CLIPBOARD_PASTE_MIN_CHARS,
+    parse_foreground_activity, parse_foreground_package, parse_intent_handler,
+    parse_pm_path_installed, parse_pm_uninstall_succeeded, parse_soft_keyboard_frame,
+    parse_text_input_connected, validate_android_text, validate_open_url, validate_package_name,
+    AdbConnection, AdbDevice, AdbDeviceState, DeviceOs, FormFactor, ANDROID_DISPLAY_SIZE_COMMAND,
+    ANDROID_FOREGROUND_COMMAND, ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND,
+    ASCII_CLIPBOARD_PASTE_MIN_CHARS,
 };
 use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -4634,6 +4635,27 @@ impl DirectAdbSession {
             )
         };
         self.launch_checked(&cmd, label)
+    }
+
+    /// Starts the one activity that handles `intent`, or returns `false` when none does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] if shell fails.
+    pub fn start_intent_handler(&mut self, intent: &str) -> Result<bool, DirectAdbError> {
+        let out = self.shell_checked(
+            &format!("cmd package resolve-activity --brief {intent}"),
+            "shell cmd package resolve-activity",
+        )?;
+        let Some(component) = parse_intent_handler(&out) else {
+            return Ok(false);
+        };
+        let component = single_quote_sh(&component);
+        self.launch_checked(
+            &format!("am start -W {intent} -n {component}"),
+            "shell am start",
+        )?;
+        Ok(true)
     }
 
     /// Opens a URL via `am start -a android.intent.action.VIEW -d <url>`.

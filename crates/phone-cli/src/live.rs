@@ -27,7 +27,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lusor_drivers::adb::{
-    validate_android_text, validate_open_url, validate_package_name, validate_text,
+    android_system_app, validate_android_text, validate_open_url, validate_package_name,
+    validate_text,
 };
 use lusor_drivers::interact::{
     parse_snapshot_ref, FillDispatch, InteractBackend, InteractElement, InteractEngine, Point,
@@ -1950,6 +1951,7 @@ pub fn validate_live_open_target(target: &str, platform: Platform) -> Result<Str
 
     let resolved = resolve_app_target(trimmed, platform);
     match platform {
+        Platform::Android if android_system_app(&resolved).is_some() => {}
         Platform::Android => {
             validate_package_name(&resolved).map_err(|_| {
                 CliError::bad_request(

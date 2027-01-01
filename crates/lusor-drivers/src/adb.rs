@@ -40,6 +40,59 @@ pub const ANDROID_SOFT_KEYBOARD_COMMAND: &str =
 /// Fixed `adb shell` command that reads the text field currently connected to the keyboard.
 pub const ANDROID_TEXT_INPUT_COMMAND: &str =
     "dumpsys input_method | grep -E 'mServedInputConnection(Wrapper)?=|mInputShown='";
+/// App names resolved on the device through a standard intent, with an optional fallback package.
+pub const ANDROID_SYSTEM_APP_INTENTS: &[(&str, &str, Option<&str>)] = &[
+    (
+        "clock",
+        "-a android.intent.action.SHOW_ALARMS",
+        Some("com.google.android.deskclock"),
+    ),
+    (
+        "camera",
+        "-a android.media.action.STILL_IMAGE_CAMERA",
+        Some("com.android.camera2"),
+    ),
+    (
+        "phone",
+        "-a android.intent.action.DIAL",
+        Some("com.google.android.dialer"),
+    ),
+    (
+        "dialer",
+        "-a android.intent.action.DIAL",
+        Some("com.google.android.dialer"),
+    ),
+    (
+        "contacts",
+        "-a android.intent.action.MAIN -c android.intent.category.APP_CONTACTS",
+        Some("com.google.android.contacts"),
+    ),
+    (
+        "maps",
+        "-a android.intent.action.MAIN -c android.intent.category.APP_MAPS",
+        Some("com.google.android.apps.maps"),
+    ),
+    (
+        "mail",
+        "-a android.intent.action.MAIN -c android.intent.category.APP_EMAIL",
+        None,
+    ),
+    (
+        "email",
+        "-a android.intent.action.MAIN -c android.intent.category.APP_EMAIL",
+        None,
+    ),
+    (
+        "calculator",
+        "-a android.intent.action.MAIN -c android.intent.category.APP_CALCULATOR",
+        None,
+    ),
+    (
+        "files",
+        "-a android.intent.action.MAIN -c android.intent.category.APP_FILES",
+        Some("com.google.android.documentsui"),
+    ),
+];
 /// Android system packages that host runtime permission prompts.
 pub const ANDROID_PERMISSION_PROMPT_PACKAGES: &[&str] = &[
     "com.google.android.permissioncontroller",
@@ -1685,15 +1738,9 @@ pub fn resolve_android_app_alias(name: &str) -> Option<&'static str> {
         "youtube" => Some("com.google.android.youtube"),
         "play store" | "playstore" => Some("com.android.vending"),
         "messages" => Some("com.google.android.apps.messaging"),
-        "contacts" => Some("com.google.android.contacts"),
-        "camera" => Some("com.android.camera2"),
-        "clock" => Some("com.google.android.deskclock"),
         "calendar" => Some("com.google.android.calendar"),
-        "files" => Some("com.google.android.documentsui"),
         "gmail" => Some("com.google.android.gm"),
-        "maps" => Some("com.google.android.apps.maps"),
         "photos" => Some("com.google.android.apps.photos"),
-        "phone" | "dialer" => Some("com.google.android.dialer"),
         _ => None,
     }
 }
@@ -1716,19 +1763,52 @@ pub fn parse_pm_uninstall_succeeded(stdout: &str) -> bool {
         .any(|line| line.trim().eq_ignore_ascii_case("success"))
 }
 
-/// Parses the resolved `package/activity` line returned by `cmd package resolve-activity --brief`.
-#[must_use]
-pub fn parse_resolved_launcher_activity(stdout: &str, expected_pkg: &str) -> Option<String> {
+/// Splits the last `package/activity` line of `cmd package resolve-activity --brief` output.
+fn parse_resolved_component(stdout: &str) -> Option<(&str, &str)> {
     let last = stdout
         .lines()
         .map(str::trim)
         .rfind(|line| !line.is_empty())?;
-    let (resolved_pkg, resolved_activity) = last.split_once('/')?;
-    if resolved_activity.contains('/') || resolved_pkg != expected_pkg {
+    let (pkg, activity) = last.split_once('/')?;
+    if activity.contains('/') {
         return None;
     }
-    validate_activity_name(resolved_activity).ok()?;
-    Some(resolved_activity.to_string())
+    validate_activity_name(activity).ok()?;
+    Some((pkg, activity))
+}
+
+/// Parses the resolved `package/activity` line returned by `cmd package resolve-activity --brief`.
+#[must_use]
+pub fn parse_resolved_launcher_activity(stdout: &str, expected_pkg: &str) -> Option<String> {
+    let (pkg, activity) = parse_resolved_component(stdout)?;
+    (pkg == expected_pkg).then(|| activity.to_string())
+}
+
+/// Looks up `name` in [`ANDROID_SYSTEM_APP_INTENTS`], ignoring case.
+#[must_use]
+pub fn android_system_app(name: &str) -> Option<(&'static str, Option<&'static str>)> {
+    let lower = name.trim().to_ascii_lowercase();
+    ANDROID_SYSTEM_APP_INTENTS
+        .iter()
+        .find_map(|(alias, intent, fallback)| (*alias == lower).then_some((*intent, *fallback)))
+}
+
+/// Parses the single `package/activity` that handles an intent, or `None` for no match or a chooser.
+#[must_use]
+pub fn parse_intent_handler(stdout: &str) -> Option<String> {
+    let (pkg, activity) = parse_resolved_component(stdout)?;
+    let chooser = pkg == "com.android.intentresolver"
+        || activity.ends_with("ResolverActivity")
+        || activity.ends_with("ChooserActivity");
+    (!chooser && validate_package_name(pkg).is_ok()).then(|| format!("{pkg}/{activity}"))
+}
+
+/// Error detail when no single app handles a system app name.
+#[must_use]
+pub fn no_system_app_message(name: &str, intent: &str) -> String {
+    format!(
+        "no single app handles `{name}` on this device ({intent}); open it by package name instead"
+    )
 }
 
 /// The first line, plus the next one when the first is only the header Android prints above an exception.
@@ -2928,6 +3008,26 @@ impl AdbClient {
         Ok(())
     }
 
+    /// Starts the one activity that handles `intent`, or returns `false` when none does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a shell command fails.
+    pub fn start_intent_handler(&self, intent: &str) -> Result<bool, AdbError> {
+        let mut resolve = vec!["cmd", "package", "resolve-activity", "--brief"];
+        resolve.extend(intent.split_whitespace());
+        let out = self.run_shell_checked(&resolve, "shell cmd package resolve-activity")?;
+        let Some(component) = parse_intent_handler(&out) else {
+            return Ok(false);
+        };
+        let component = single_quote_sh(&component);
+        let mut start = vec!["am", "start", "-W"];
+        start.extend(intent.split_whitespace());
+        start.extend(["-n", component.as_str()]);
+        self.run_shell_checked(&start, "shell am start")?;
+        Ok(true)
+    }
+
     /// Launches an Android application via `am start` (with launcher-activity
     /// resolution and `monkey` fallback).
     ///
@@ -3277,7 +3377,9 @@ impl AdbClient {
     ///
     /// Trims `target` and routes targets containing `://` or starting with `mailto:`, `tel:`,
     /// or `geo:` (case-insensitive) to [`Self::open_url`], valid package names to
-    /// [`Self::am_start`], and aliases from [`resolve_android_app_alias`] to [`Self::am_start`].
+    /// [`Self::am_start`], names in [`ANDROID_SYSTEM_APP_INTENTS`] to the app that handles their
+    /// intent (or their fallback package), and aliases from [`resolve_android_app_alias`] to
+    /// [`Self::am_start`].
     ///
     /// # Errors
     ///
@@ -3300,6 +3402,18 @@ impl AdbClient {
         }
         if validate_package_name(trimmed).is_ok() {
             return self.am_start(trimmed, None);
+        }
+        if let Some((intent, fallback)) = android_system_app(trimmed) {
+            return match (self.start_intent_handler(intent), fallback) {
+                (Ok(true), _) => Ok(()),
+                (_, Some(pkg)) => self.am_start(pkg, None),
+                (Ok(false), None) => Err(AdbError::CommandFailed {
+                    command: "shell cmd package resolve-activity".to_string(),
+                    code: None,
+                    detail: no_system_app_message(trimmed, intent),
+                }),
+                (Err(err), None) => Err(err),
+            };
         }
         if let Some(pkg) = resolve_android_app_alias(trimmed) {
             return self.am_start(pkg, None);
@@ -4447,44 +4561,16 @@ exit 0"#,
             Some("com.google.android.apps.messaging")
         );
         assert_eq!(
-            resolve_android_app_alias("contacts"),
-            Some("com.google.android.contacts")
-        );
-        assert_eq!(
-            resolve_android_app_alias("camera"),
-            Some("com.android.camera2")
-        );
-        assert_eq!(
-            resolve_android_app_alias("clock"),
-            Some("com.google.android.deskclock")
-        );
-        assert_eq!(
             resolve_android_app_alias("calendar"),
             Some("com.google.android.calendar")
-        );
-        assert_eq!(
-            resolve_android_app_alias("files"),
-            Some("com.google.android.documentsui")
         );
         assert_eq!(
             resolve_android_app_alias("gmail"),
             Some("com.google.android.gm")
         );
         assert_eq!(
-            resolve_android_app_alias("maps"),
-            Some("com.google.android.apps.maps")
-        );
-        assert_eq!(
             resolve_android_app_alias("photos"),
             Some("com.google.android.apps.photos")
-        );
-        assert_eq!(
-            resolve_android_app_alias("phone"),
-            Some("com.google.android.dialer")
-        );
-        assert_eq!(
-            resolve_android_app_alias("Dialer"),
-            Some("com.google.android.dialer")
         );
         assert_eq!(resolve_android_app_alias("not-a-real-alias"), None);
     }

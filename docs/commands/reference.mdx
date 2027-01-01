@@ -310,9 +310,12 @@ phone press stem_primary
 
 Launches an app by bundle ID, Android package name, app alias, or opens a URL.
 
+On local Android devices (USB, Wi-Fi, Emulator, or Direct ADB), `clock`, `camera`, `phone`, `dialer`, `contacts`, `maps`, `mail`, `email`, `calculator`, and `files` open whichever app the device uses for that job, found through the matching standard Android intent, so a Samsung or Pixel phone opens its own clock or dialer. When no single app handles the intent, `open` falls back to the Google app for `clock`, `camera`, `phone`, `dialer`, `contacts`, `maps`, and `files`, and otherwise fails and asks for the package name.
+
 ```bash
 phone open com.apple.Preferences
 phone open com.android.settings
+phone open clock
 phone open https://example.com
 ```
 

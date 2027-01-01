@@ -11,9 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lusor_drivers::adb::{
     android_keycode_for_name, android_keycode_for_press_key, android_media_session_dispatch_cmd,
-    android_permission_prompt_type_error, classify_apple_device, find_adb_executable,
-    resolve_adb_program, validate_android_text, validate_open_url, validate_text, AdbClient,
-    AdbConnection, AdbDevice, AdbDeviceState, AdbError, DeviceOs as DriverDeviceOs, FormFactor,
+    android_permission_prompt_type_error, android_system_app, classify_apple_device,
+    find_adb_executable, no_system_app_message, resolve_adb_program, validate_android_text,
+    validate_open_url, validate_text, AdbClient, AdbConnection, AdbDevice, AdbDeviceState,
+    AdbError, DeviceOs as DriverDeviceOs, FormFactor,
 };
 use lusor_drivers::humanize::{
     plan_host_swipe_catch, plan_humanized_swipe, plan_humanized_tap, plan_humanized_type,
@@ -1340,6 +1341,24 @@ impl InteractBackend for LocalAdbBackend {
     }
 
     fn open_app(&mut self, app: &str, activity: Option<&str>) -> Result<(), String> {
+        let mut app = app;
+        if let Some((intent, fallback)) = android_system_app(app).filter(|_| activity.is_none()) {
+            let started = match &self.transport {
+                AdbTransportMode::System(client) => client
+                    .start_intent_handler(intent)
+                    .map_err(|e| e.to_string()),
+                AdbTransportMode::Direct { .. } => self
+                    .ensure_direct_session()?
+                    .start_intent_handler(intent)
+                    .map_err(|e| e.to_string()),
+            };
+            match (started, fallback) {
+                (Ok(true), _) => return Ok(()),
+                (_, Some(pkg)) => app = pkg,
+                (Ok(false), None) => return Err(no_system_app_message(app, intent)),
+                (Err(err), None) => return Err(err),
+            }
+        }
         if let Some(dex) = self.ensure_dex() {
             match dex.open(app, activity) {
                 Ok(_) => return Ok(()),

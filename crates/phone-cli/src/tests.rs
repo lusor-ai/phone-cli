@@ -20724,6 +20724,75 @@ mod daemon_and_android_dex_tests {
 
     #[cfg(unix)]
     #[test]
+    fn local_adb_open_resolves_system_app_names_through_the_device() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        let log = dir.path().join("adb.log");
+        let stub = dir.path().join("stub-adb.sh");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\ncase \"$*\" in\n  *\"am start\"*) printf 'Status: ok\\n' ;;\n  *SHOW_ALARMS*) printf 'priority=0 preferredOrder=0\\ncom.example.clock/.Main$Alarms\\n' ;;\n  *APP_CONTACTS*) printf 'No activity found\\n' ;;\n  *DIAL*) printf 'android/com.android.internal.app.ResolverActivity\\n' ;;\n  *APP_EMAIL*) printf 'com.android.intentresolver/.ChooserActivity\\n' ;;\n  *APP_MAPS*|*APP_CALCULATOR*) printf 'adb: device offline\\n' >&2; exit 1 ;;\nesac\nexit 0\n",
+            log = log.display()
+        );
+        std::fs::write(&stub, script).expect("write stub adb");
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub adb");
+        let ok = |id: u32| Ok(format!(r#"{{"id":{id},"ok":true,"data":{{}}}}"#));
+        let (transport, sent) = ScriptedDexTransport::new(vec![ok(1), ok(2), ok(3), ok(4)]);
+        let dex = AndroidDexClient::from_transport("emulator-5554".into(), Box::new(transport));
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let mut backend = LocalAdbBackend::with_dex(client, dex);
+
+        backend
+            .open_app("Clock", None)
+            .expect("clock resolves on the device");
+        for name in ["contacts", "phone", "maps"] {
+            backend
+                .open_app(name, None)
+                .expect("falls back to the known package");
+        }
+        let err = backend
+            .open_app("mail", None)
+            .expect_err("chooser, no fallback");
+        assert!(err.contains("no single app handles `mail`"), "{err}");
+        let err = backend
+            .open_app("calculator", None)
+            .expect_err("adb failure");
+        assert!(
+            err.contains("offline") && !err.contains("no single app"),
+            "{err}"
+        );
+        backend
+            .open_app("com.android.settings", None)
+            .expect("package ids skip resolution");
+        assert!(crate::live::validate_live_open_target("clock", Platform::Android).is_ok());
+
+        let calls = std::fs::read_to_string(&log).expect("adb log");
+        assert!(
+            calls.contains(
+                "am start -W -a android.intent.action.SHOW_ALARMS -n 'com.example.clock/.Main$Alarms'"
+            ),
+            "{calls}"
+        );
+        assert_eq!(calls.matches("resolve-activity").count(), 6, "{calls}");
+        let sent = sent.lock().expect("dex lock");
+        let packages: Vec<&str> = sent
+            .iter()
+            .filter_map(|req| req["args"]["package"].as_str())
+            .collect();
+        assert_eq!(
+            packages,
+            [
+                "com.google.android.contacts",
+                "com.google.android.dialer",
+                "com.google.android.apps.maps",
+                "com.android.settings"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn local_adb_backend_media_keys_bypass_dex_and_keep_non_media_on_dex() {
         use std::os::unix::fs::PermissionsExt;
 

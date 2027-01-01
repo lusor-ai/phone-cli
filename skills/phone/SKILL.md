@@ -154,8 +154,9 @@ phone press dpad_right
 phone press dpad_center
 phone press stem_primary
 
-# Open an app identifier, app name, or URL
+# Open an app identifier, app name, or URL (clock, phone, maps, mail, and calculator work on iPhone and on local Android)
 phone open com.apple.Preferences
+phone open clock
 phone open https://example.com
 
 # Capture a PNG screenshot (path or --base64 stdout)
