@@ -1501,11 +1501,11 @@ fn validate_engine_text(text: &str, verb: &str) -> Result<(), InteractError> {
     Ok(())
 }
 
-fn same_slider_range(a: Option<NodeRange>, b: Option<NodeRange>) -> bool {
+fn same_slider_range(a: Option<NodeRange>, b: Option<NodeRange>, check_current: bool) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(ra), Some(rb)) => {
-            ra.current.to_bits() == rb.current.to_bits()
+            (!check_current || ra.current.to_bits() == rb.current.to_bits())
                 && ra.min.to_bits() == rb.min.to_bits()
                 && ra.max.to_bits() == rb.max.to_bits()
         }
@@ -1748,21 +1748,133 @@ fn frame_l1_distance(a: Frame, b: Frame) -> i64 {
         .sum()
 }
 
+/// Length of the running clock at the start of `chars`, such as `4:59`, `01:02:03` or `0:07.4`.
+///
+/// Returns `None` for other numbers and for a time of day such as `7:30 PM`.
+fn clock_len(chars: &[char]) -> Option<usize> {
+    let digits = |from: usize| chars[from..].iter().take_while(|c| c.is_numeric()).count();
+    let mut end = digits(0);
+    if !(1..=3).contains(&end) {
+        return None;
+    }
+    let mut pairs = 0;
+    while chars.get(end) == Some(&':') && digits(end + 1) == 2 {
+        end += 3;
+        pairs += 1;
+    }
+    if !(1..=2).contains(&pairs) || chars.get(end) == Some(&':') {
+        return None;
+    }
+    if matches!(chars.get(end), Some('.' | ',')) && (1..=3).contains(&digits(end + 1)) {
+        end += 1 + digits(end + 1);
+    }
+    let after: String = chars[end..]
+        .iter()
+        .filter(|c| !c.is_whitespace() && **c != '.')
+        .take(2)
+        .collect();
+    let time_of_day = after.eq_ignore_ascii_case("am") || after.eq_ignore_ascii_case("pm");
+    (!time_of_day).then_some(end)
+}
+
+/// Length of the spoken duration at the start of `chars`, such as `29s` or `4 minutes`, and
+/// whether its unit is seconds.
+fn spoken_duration_len(chars: &[char]) -> Option<(usize, bool)> {
+    let digits = chars.iter().take_while(|c| c.is_numeric()).count();
+    let gap = chars[digits..]
+        .iter()
+        .take_while(|c| c.is_whitespace())
+        .count();
+    let unit: String = chars[digits + gap..]
+        .iter()
+        .take_while(|c| c.is_alphabetic())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    let seconds = match unit.as_str() {
+        "s" | "sec" | "secs" | "second" | "seconds" => true,
+        "m" | "min" | "mins" | "minute" | "minutes" | "h" | "hr" | "hrs" | "hour" | "hours" => {
+            false
+        }
+        _ => return None,
+    };
+    Some((digits, seconds))
+}
+
+/// Returns `text` with the digits of its running clocks taken out, or `None` when it shows none.
+///
+/// A spoken duration counts only when it is given to the second, because `arrives in 15 minutes`
+/// is a fact about the screen and not a clock.
+fn text_without_clocks(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut clocks = String::with_capacity(text.len());
+    let mut spoken = String::with_capacity(text.len());
+    let (mut has_clock, mut has_seconds) = (false, false);
+    let mut i = 0;
+    while i < chars.len() {
+        let inside_word = i > 0 && (chars[i - 1].is_alphanumeric() || ".,:".contains(chars[i - 1]));
+        if !chars[i].is_numeric() || inside_word {
+            clocks.push(chars[i]);
+            spoken.push(chars[i]);
+            i += 1;
+        } else if let Some(len) = clock_len(&chars[i..]) {
+            has_clock = true;
+            i += len;
+        } else if let Some((len, seconds)) = spoken_duration_len(&chars[i..]) {
+            has_seconds |= seconds;
+            clocks.extend(&chars[i..i + len]);
+            i += len;
+        } else {
+            clocks.push(chars[i]);
+            spoken.push(chars[i]);
+            i += 1;
+        }
+    }
+    if has_seconds {
+        Some(spoken)
+    } else {
+        has_clock.then_some(clocks)
+    }
+}
+
+/// Whether two readings of one label differ at most in a running clock.
+fn same_text_ignoring_clocks(a: Option<&str>, b: Option<&str>) -> bool {
+    if opt_str_eq(a, b) {
+        return true;
+    }
+    a.and_then(text_without_clocks)
+        .zip(b.and_then(text_without_clocks))
+        .is_some_and(|(a, b)| a == b)
+}
+
+/// Compares one element of the saved snapshot with its live counterpart.
+///
+/// The target itself must be unchanged. Any other element may also show what moves by itself
+/// while media plays or a timer runs: a clock in plain text, and the position of a progress bar.
+/// Without that, no ref could be used on such a screen, since every fresh snapshot is stale a
+/// second later. A control labeled with a time, such as a booking slot, is still compared exactly.
 fn elements_match_for_continuity(
     a: &InteractElement,
     b: &InteractElement,
-    check_value: bool,
+    is_target: bool,
     frame_tolerance_px: i64,
 ) -> bool {
-    if !opt_str_eq(a.text.as_deref(), b.text.as_deref())
-        || !opt_str_eq(a.desc.as_deref(), b.desc.as_deref())
+    let plain_text = |el: &InteractElement| {
+        !is_interactive_occluder(el) && !is_ios_interactive_control_class(&el.class)
+    };
+    let same_text = if !is_target && plain_text(a) && plain_text(b) {
+        same_text_ignoring_clocks
+    } else {
+        opt_str_eq
+    };
+    if !same_text(a.text.as_deref(), b.text.as_deref())
+        || !same_text(a.desc.as_deref(), b.desc.as_deref())
         || !opt_str_eq(a.id.as_deref(), b.id.as_deref())
         || a.class != b.class
-        || (check_value && !opt_str_eq(a.value.as_deref(), b.value.as_deref()))
+        || (is_target && !opt_str_eq(a.value.as_deref(), b.value.as_deref()))
         || a.checked.unwrap_or(false) != b.checked.unwrap_or(false)
         || a.selected.unwrap_or(false) != b.selected.unwrap_or(false)
         || a.disabled.unwrap_or(false) != b.disabled.unwrap_or(false)
-        || !same_slider_range(a.range, b.range)
+        || !same_slider_range(a.range, b.range, is_target)
     {
         return false;
     }
@@ -3706,6 +3818,160 @@ mod tests {
             &empty_live,
             0
         ));
+    }
+
+    /// Saves a snapshot of `other` above a `Mute` button, then taps `target` after `other`
+    /// has turned into `later`.
+    fn tap_after_change(
+        platform: Platform,
+        other: &InteractElement,
+        later: &InteractElement,
+        target: &str,
+    ) -> Result<ResolvedTarget, InteractError> {
+        let mute = sample_el(
+            "Mute",
+            None,
+            None,
+            "android.widget.Button",
+            [100, 900, 200, 100],
+        );
+        let mut turn1 = InteractEngine::new(MockBackend::new(
+            platform,
+            vec![other.clone(), mute.clone()],
+        ));
+        let saved = turn1.state().expect("turn1 state");
+        let mut turn2 = InteractEngine::new(MockBackend::new(platform, vec![later.clone(), mute]));
+        turn2.restore_persisted(saved.seq, Some(saved));
+        let result = turn2.tap(&Target::Ref {
+            r#ref: target.to_string(),
+            seq: Some(1),
+        });
+        let tapped = turn2
+            .backend()
+            .calls
+            .iter()
+            .any(|call| matches!(call, Call::Tap(_)));
+        assert_eq!(tapped, result.is_ok(), "a stale ref must never be tapped");
+        result
+    }
+
+    fn clock_el(text: &str) -> InteractElement {
+        sample_el(
+            text,
+            None,
+            None,
+            "android.widget.TextView",
+            [100, 100, 200, 60],
+        )
+    }
+
+    #[test]
+    fn keeps_refs_usable_while_a_clock_runs_elsewhere_on_the_screen() {
+        for (before, after) in [
+            ("0:12", "0:13"),
+            ("00:59", "01:00"),
+            ("59:59", "1:00:00"),
+            ("0:07.4", "0:11.9"),
+            ("0:12 / 3:45", "0:15 / 3:45"),
+            ("Resend code in 00:29", "Resend code in 00:24"),
+            ("Resend code in 29s", "Resend code in 9s"),
+            ("4 minutes 59 seconds", "4 minutes 51 seconds"),
+            ("1h 2m 3s", "1h 1m 58s"),
+            ("\u{661}:\u{662}\u{663}", "\u{661}:\u{662}\u{664}"),
+        ] {
+            let (was, now) = (clock_el(before), clock_el(after));
+            for platform in [Platform::Android, Platform::Ios] {
+                let tapped = tap_after_change(platform, &was, &now, "e1")
+                    .unwrap_or_else(|err| panic!("{before} -> {after}: {err}"));
+                assert_eq!(tapped.point, Point { x: 200, y: 950 });
+            }
+
+            let as_desc = |el: &InteractElement| InteractElement {
+                text: None,
+                desc: el.text.clone(),
+                ..el.clone()
+            };
+            tap_after_change(Platform::Android, &as_desc(&was), &as_desc(&now), "e1")
+                .unwrap_or_else(|err| panic!("desc {before} -> {after}: {err}"));
+
+            let err = tap_after_change(Platform::Android, &was, &now, "e0")
+                .expect_err("the target itself must be unchanged");
+            assert!(matches!(err, InteractError::StaleRef(_)));
+        }
+    }
+
+    #[test]
+    fn rejects_refs_when_more_than_a_clock_changed() {
+        for (before, after) in [
+            ("Total \u{20b9}499", "Total \u{20b9}899"),
+            ("Total 4.99", "Total 8.99"),
+            ("1", "2"),
+            ("3 items", "4 items"),
+            ("7:00 PM", "9:00 PM"),
+            ("7:00 p.m.", "9:00 p.m."),
+            ("Arrives in 15 minutes", "Arrives in 45 minutes"),
+            ("2 seats left, 0:29", "1 seats left, 0:24"),
+            ("Ana 0:12", "Ben 0:13"),
+            ("16:9", "4:3"),
+            ("0:12", ""),
+        ] {
+            let err =
+                tap_after_change(Platform::Android, &clock_el(before), &clock_el(after), "e1")
+                    .expect_err(&format!("{before} -> {after} must be stale"));
+            assert!(matches!(err, InteractError::StaleRef(_)));
+        }
+
+        // A control labeled with a time is a choice, not a clock.
+        let slot = |text: &str, class: &str, clickable: bool| InteractElement {
+            class: class.to_string(),
+            clickable,
+            ..clock_el(text)
+        };
+        for (platform, class, clickable) in [
+            (Platform::Android, "android.widget.TextView", true),
+            (Platform::Android, "android.widget.EditText", false),
+            (Platform::Ios, "XCUIElementTypeButton", false),
+            (Platform::Ios, "XCUIElementTypeCell", false),
+        ] {
+            let err = tap_after_change(
+                platform,
+                &slot("19:00", class, clickable),
+                &slot("20:00", class, clickable),
+                "e1",
+            )
+            .expect_err("a changed time slot must be stale");
+            assert!(matches!(err, InteractError::StaleRef(_)));
+        }
+
+        let mut moved = clock_el("0:13");
+        moved.frame[1] += 40;
+        let err = tap_after_change(Platform::Android, &clock_el("0:12"), &moved, "e1")
+            .expect_err("a clock that moved means the layout changed");
+        assert!(matches!(err, InteractError::StaleRef(_)));
+    }
+
+    #[test]
+    fn keeps_refs_usable_while_a_progress_bar_moves_elsewhere_on_the_screen() {
+        let bar = |current: f64, max: f64| InteractElement {
+            class: "android.widget.SeekBar".to_string(),
+            range: Some(NodeRange {
+                current,
+                min: 0.0,
+                max,
+            }),
+            ..clock_el("")
+        };
+        tap_after_change(
+            Platform::Android,
+            &bar(12.0, 225.0),
+            &bar(15.0, 225.0),
+            "e1",
+        )
+        .expect("playback position must not invalidate another control");
+
+        let err = tap_after_change(Platform::Android, &bar(12.0, 225.0), &bar(0.0, 90.0), "e1")
+            .expect_err("a different track is a different screen");
+        assert!(matches!(err, InteractError::StaleRef(_)));
     }
 
     #[test]
