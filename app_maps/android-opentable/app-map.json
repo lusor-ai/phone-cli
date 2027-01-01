@@ -1,0 +1,180 @@
+{
+  "schemaVersion": 1,
+  "app": "com.opentable",
+  "platform": "android",
+  "sanitized": true,
+  "screens": [
+    {
+      "key": "k9ff8e2c67d10487608af7be0091ad589",
+      "app": "com.opentable",
+      "title": "Search",
+      "layout": "chrome:v1|search",
+      "controls": [
+        "search_results_dtp_pill",
+        "search_results_header_field",
+        "search_results_header_contextual_all",
+        "Romantic",
+        "Italian",
+        "Brunch",
+        "Mexican",
+        "Clear filters",
+        "Home",
+        "Search",
+        "Rewards",
+        "Profile"
+      ]
+    },
+    {
+      "key": "kd944952d8dcceb1da4a214b5e0a71c89",
+      "app": "com.opentable",
+      "title": "Autocomplete",
+      "layout": "chrome:v1|autocomplete",
+      "controls": [
+        "Cancel",
+        "search",
+        "location_input_wrapper",
+        "All Restaurants"
+      ]
+    },
+    {
+      "key": "k8f10362b66f9ee6a2b433bd0d97a0156",
+      "app": "com.opentable",
+      "title": "Party Date Time",
+      "layout": "chrome:v1|dtp_sheet",
+      "controls": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "Done"
+      ]
+    },
+    {
+      "key": "k270172c9506b68ba4ccbe29b2883c6b9",
+      "app": "com.opentable",
+      "title": "All Filters",
+      "layout": "chrome:v1|all_filters",
+      "controls": [
+        "Auto",
+        "Distance",
+        "Newest",
+        "Rating",
+        "Price",
+        "Neighborhood",
+        "Offers",
+        "Seating Options",
+        "Cancel",
+        "Clear all",
+        "Apply"
+      ]
+    },
+    {
+      "key": "keaec2081e9275a3ed193071c5ad1004e",
+      "app": "com.opentable",
+      "title": "Restaurant Profile",
+      "layout": "chrome:v1|profile",
+      "controls": [
+        "Navigate up",
+        "Favorite",
+        "Share",
+        "See full menu",
+        "Notify me",
+        "View full availability",
+        "Call restaurant",
+        "Email me when available"
+      ]
+    },
+    {
+      "key": "k3cf728cf8a5f5705533f6b16eeba0ce4",
+      "app": "com.opentable",
+      "title": "Select your seating option",
+      "layout": "chrome:v1|seating_sheet",
+      "controls": [
+        "Standard",
+        "Cancel"
+      ]
+    },
+    {
+      "key": "k9077322b361909325aad9d0f6b324f5f",
+      "app": "com.opentable",
+      "title": "Enter your phone number",
+      "layout": "chrome:v1|auth_gate",
+      "controls": [
+        "phone_input_field",
+        "Use email instead",
+        "back"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "k9ff8e2c67d10487608af7be0091ad589",
+      "app": "com.opentable",
+      "action": {
+        "verb": "tap",
+        "kind": "res",
+        "value": "com.opentable:id/search_results_header_field"
+      },
+      "to": "kd944952d8dcceb1da4a214b5e0a71c89",
+      "count": 1
+    },
+    {
+      "from": "k9ff8e2c67d10487608af7be0091ad589",
+      "app": "com.opentable",
+      "action": {
+        "verb": "tap",
+        "kind": "res",
+        "value": "com.opentable:id/search_results_dtp_pill"
+      },
+      "to": "k8f10362b66f9ee6a2b433bd0d97a0156",
+      "count": 1
+    },
+    {
+      "from": "k9ff8e2c67d10487608af7be0091ad589",
+      "app": "com.opentable",
+      "action": {
+        "verb": "tap",
+        "kind": "res",
+        "value": "com.opentable:id/search_results_header_contextual_all"
+      },
+      "to": "k270172c9506b68ba4ccbe29b2883c6b9",
+      "count": 1
+    },
+    {
+      "from": "k9ff8e2c67d10487608af7be0091ad589",
+      "app": "com.opentable",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Restaurant Card"
+      },
+      "to": "keaec2081e9275a3ed193071c5ad1004e",
+      "count": 1
+    },
+    {
+      "from": "keaec2081e9275a3ed193071c5ad1004e",
+      "app": "com.opentable",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "5:00 PM"
+      },
+      "to": "k3cf728cf8a5f5705533f6b16eeba0ce4",
+      "count": 1
+    },
+    {
+      "from": "k3cf728cf8a5f5705533f6b16eeba0ce4",
+      "app": "com.opentable",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Standard"
+      },
+      "to": "k9077322b361909325aad9d0f6b324f5f",
+      "count": 1
+    }
+  ]
+}
