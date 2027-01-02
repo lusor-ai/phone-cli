@@ -586,6 +586,64 @@ fn type_clear_only_sends_empty_text_with_clear_on_android_and_ios() {
 }
 
 #[test]
+fn mcp_phone_type_allows_clear_only_and_still_requires_text_without_clear() {
+    let defaults = GlobalOptions::default();
+    let parse = |args: Value| {
+        parse_mcp_tool_call("phone_type", &args, &defaults).map(|(_, command)| command)
+    };
+    let clear_only = Command::Type(TypeSpec {
+        text: String::new(),
+        target: None,
+        clear: true,
+        submit: false,
+    });
+    for args in [
+        json!({ "text": "", "clear": true }),
+        json!({ "clear": true }),
+        json!({ "text": null, "clear": true }),
+    ] {
+        assert_eq!(parse(args).expect("clear-only phone_type"), clear_only);
+    }
+
+    for args in [json!({ "text": "" }), json!({})] {
+        let err = parse(args).expect_err("empty or missing text without clear");
+        assert_eq!(err.code, "bad_request");
+        assert!(
+            err.message
+                .contains("text is required unless clear is true"),
+            "{}",
+            err.message
+        );
+    }
+    let err = parse(json!({ "text": 5, "clear": true })).expect_err("non-string text");
+    assert!(
+        err.message.contains("text must be a string"),
+        "{}",
+        err.message
+    );
+
+    assert_eq!(
+        parse(json!({ "text": "hello", "ref": "e2" })).expect("normal typing"),
+        Command::Type(TypeSpec {
+            text: "hello".to_string(),
+            target: Some(Target::Ref {
+                r#ref: "e2".to_string(),
+                seq: None,
+            }),
+            clear: false,
+            submit: false,
+        })
+    );
+
+    let tools = mcp_tool_definitions();
+    let phone_type = tools
+        .iter()
+        .find(|tool| tool["name"] == "phone_type")
+        .expect("phone_type tool");
+    assert!(phone_type["inputSchema"].get("required").is_none());
+}
+
+#[test]
 fn untargeted_type_warns_when_cached_snapshot_has_no_focused_element() {
     let mut engine = InteractEngine::new(MockBackend::sample_android());
     let _ = execute_engine_snapshot(&mut engine, false).expect("snapshot");

@@ -2171,9 +2171,9 @@ fn parse_mcp_tap(args: &Value) -> Result<TapSpec, CliError> {
 fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
     let text = args
         .get("text")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| CliError::bad_request("bad_request", "text is required"))?
+        .filter(|value| !value.is_null())
+        .map_or(Some(""), Value::as_str)
+        .ok_or_else(|| CliError::bad_request("bad_request", "text must be a string"))?
         .to_string();
     let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
     let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
@@ -2209,6 +2209,12 @@ fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
     } else {
         None
     };
+    if text.is_empty() && !clear {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "text is required unless clear is true",
+        ));
+    }
 
     Ok(TypeSpec {
         text,
@@ -2589,19 +2595,18 @@ pub fn mcp_tool_definitions_with_options(
         ),
         tool_def(
             "phone_type",
-            "Type text into the focused field or a target element by ref or selector.",
+            "Type text into the focused field or a target element by ref or selector. With clear true, text may be empty or omitted to clear the field only.",
             json!({
                 "type": "object",
-                "required": ["text"],
                 "properties": {
-                    "text": { "type": "string" },
+                    "text": { "type": "string", "description": "Text to type. Required unless clear is true." },
                     "ref": { "type": "string" },
                     "seq": { "type": "integer" },
                     "targetText": { "type": "string" },
                     "desc": { "type": "string" },
                     "res": { "type": "string" },
                     "index": { "type": "integer" },
-                    "clear": { "type": "boolean" },
+                    "clear": { "type": "boolean", "description": "Clear the field before typing. With empty or omitted text, clear only." },
                     "submit": { "type": "boolean" },
                     "humanize": { "type": "boolean", "description": "Use natural per-chunk typing cadence (default false)." },
                     "device": { "type": "string" },
