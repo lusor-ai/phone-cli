@@ -177,7 +177,8 @@ fn ms(d: Duration) -> u64 {
 }
 
 /// A cached healthy round may only be reused within the same screen and
-/// action epoch, and while both the cache and any action since it are fresh.
+/// action epoch, while the cache is fresh, and only if no input happened
+/// after the cached round was captured.
 fn cache_fits(
     prev: &CachedHealthy,
     epoch: u64,
@@ -190,7 +191,7 @@ fn cache_fits(
         && prev.app_pid == app_pid
         && prev.screen == screen
         && now.saturating_duration_since(prev.at) <= CACHE_TTL
-        && last_input.is_none_or(|t| t.saturating_duration_since(prev.at) <= CACHE_TTL)
+        && last_input.is_none_or(|t| t <= prev.at)
 }
 
 fn degraded_retry_allowed(
@@ -716,6 +717,7 @@ impl AxReader {
             "rounds_dropped_at_cap": timing.rounds_dropped,
             "degraded_round": saw_degraded,
             "degraded_retries": retries,
+            "degraded_recovered": saw_degraded && !degraded,
             "retained_previous_snapshot": retained,
             "both": both,
             "retries": { "resent": timing.resent, "reopened": timing.reopened },
@@ -752,11 +754,27 @@ mod tests {
     }
 
     #[test]
-    fn cached_healthy_fits_only_same_screen_epoch_and_fresh_input() {
+    fn cached_healthy_fits_only_same_screen_epoch_and_no_input_since_cache() {
         let now = Instant::now();
         let prev = cached(now, 3, 42, (440.0, 956.0));
         assert!(cache_fits(&prev, 3, 42, (440.0, 956.0), None, now));
         assert!(cache_fits(
+            &prev,
+            3,
+            42,
+            (440.0, 956.0),
+            Some(now - Duration::from_millis(500)),
+            now + Duration::from_millis(1500)
+        ));
+        assert!(cache_fits(
+            &prev,
+            3,
+            42,
+            (440.0, 956.0),
+            Some(now),
+            now + Duration::from_millis(500)
+        ));
+        assert!(!cache_fits(
             &prev,
             3,
             42,
@@ -773,14 +791,6 @@ mod tests {
             42,
             (440.0, 956.0),
             None,
-            now + CACHE_TTL + Duration::from_millis(1)
-        ));
-        assert!(!cache_fits(
-            &prev,
-            3,
-            42,
-            (440.0, 956.0),
-            Some(now + CACHE_TTL + Duration::from_millis(1)),
             now + CACHE_TTL + Duration::from_millis(1)
         ));
     }

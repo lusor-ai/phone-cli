@@ -539,21 +539,23 @@ pub fn render(els: &[AxElem]) -> Rendered {
 /// The Lusor `/state` payload. `package` is resolved by the caller (pid →
 /// bundle id via appservice).
 pub fn state_json(r: &Rendered, package: &str, metrics: serde_json::Value) -> serde_json::Value {
-    let degraded = metrics
-        .get("degraded_round")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let warning = degraded.then(|| {
-        if metrics
-            .get("retained_previous_snapshot")
+    let flag = |key: &str| {
+        metrics
+            .get(key)
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
-        {
+    };
+    let warning = if flag("degraded_recovered") {
+        Some("AX degraded round: recovered after bounded retries")
+    } else if flag("degraded_round") {
+        Some(if flag("retained_previous_snapshot") {
             "AX degraded round: reused cached healthy snapshot from the same screen"
         } else {
             "AX degraded round: no healthy snapshot available"
-        }
-    });
+        })
+    } else {
+        None
+    };
     serde_json::json!({
         "a11y_tree": r.tree,
         "phone_state": {
@@ -828,6 +830,21 @@ mod tests {
             degraded_cached["warning"]
                 .as_str()
                 .is_some_and(|w| w.contains("reused cached healthy snapshot"))
+        );
+
+        let recovered = state_json(
+            &r,
+            "com.google.ios.youtube",
+            serde_json::json!({
+                "degraded_round": true,
+                "degraded_recovered": true,
+                "retained_previous_snapshot": false
+            }),
+        );
+        assert!(
+            recovered["warning"]
+                .as_str()
+                .is_some_and(|w| w.contains("recovered after bounded retries"))
         );
     }
 }

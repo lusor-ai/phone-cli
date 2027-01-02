@@ -2558,6 +2558,7 @@ impl Session {
             Box::pin(self.reopen_uhid()).await?;
         }
         self.note_input();
+        self.ax.invalidate_cache();
         let out = guarded(&mut self.uhid, &mut self.poisoned, what, VERB_TIMEOUT, f).await;
         self.note_input();
         if out.is_err() {
@@ -2582,6 +2583,7 @@ impl Session {
             Box::pin(self.reopen_indigo()).await?;
         }
         self.note_input();
+        self.ax.invalidate_cache();
         let out = guarded(&mut self.indigo, &mut self.poisoned, what, limit, f).await;
         self.note_input();
         if out.is_err() {
@@ -2954,7 +2956,6 @@ impl Session {
 
     /// Press a hardware button (`Home`, `Lock`, `VolumeUp`, `VolumeDown`).
     pub async fn press_button(&mut self, b: Button) -> Result<()> {
-        self.ax.invalidate_cache();
         self.indigo("button", VERB_TIMEOUT, async |i| {
             hid::press_button(i, b).await
         })
