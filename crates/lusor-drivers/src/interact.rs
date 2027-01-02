@@ -330,6 +330,18 @@ fn is_fullscreen_backdrop(frame: Frame, screen_size: Option<(f64, f64)>) -> bool
     later_area >= 0.85 * screen_area || (later_w >= 0.90 * sw && later_h >= 0.85 * sh)
 }
 
+// An expanded sheet still intercepts touches in the gaps between its controls.
+// Ordinary full-screen roots and dimmers can also be clickable.
+fn is_android_bottom_sheet(el: &InteractElement) -> bool {
+    el.clickable
+        && el.disabled != Some(true)
+        && el
+            .id
+            .as_deref()
+            .and_then(|id| id.rsplit_once(":id/"))
+            .is_some_and(|(_, name)| name == "bottom_sheet" || name.ends_with("_bottom_sheet"))
+}
+
 fn is_interactive_occluder(el: &InteractElement) -> bool {
     if el.clickable
         || el.checked == Some(true)
@@ -651,7 +663,9 @@ fn build_occluder_meta(
     platform: OcclusionPlatform,
 ) -> Option<OccluderMeta> {
     let rect = ElementRect::from_frame(el.frame)?;
-    if is_fullscreen_backdrop(el.frame, screen_size) {
+    if is_fullscreen_backdrop(el.frame, screen_size)
+        && !(platform == OcclusionPlatform::Android && is_android_bottom_sheet(el))
+    {
         return Some(OccluderMeta {
             rect,
             can_occlude: false,
@@ -6554,6 +6568,55 @@ mod tests {
             vec![("e0".to_string(), 1, Point { x: 300, y: 250 })]
         );
         assert_eq!(engine.backend().coord_taps, vec![Point { x: 12, y: 34 }]);
+    }
+
+    #[test]
+    fn expanded_bottom_sheet_covers_header_but_not_its_own_controls() {
+        let screen = Some((1080.0, 2340.0));
+        let back = sample_el(
+            "Back",
+            None,
+            None,
+            "android.widget.Button",
+            [0, 99, 168, 168],
+        );
+        let mut dimmer = sample_el(
+            "",
+            Some("Dismiss"),
+            Some("com.example:id/background_dimmer"),
+            "android.view.View",
+            [0, 99, 1080, 2196],
+        );
+        dimmer.clickable = true;
+        let mut sheet = sample_el(
+            "",
+            None,
+            Some("com.example:id/layout_container_bottom_sheet"),
+            "android.widget.FrameLayout",
+            dimmer.frame,
+        );
+        sheet.clickable = true;
+        let close = sample_el(
+            "Close",
+            None,
+            None,
+            "android.widget.Button",
+            [900, 120, 120, 120],
+        );
+        let mut elements = vec![back, dimmer, sheet, close];
+        for height in [1201, 2196] {
+            elements[2].frame[3] = height;
+            assert_eq!(
+                compute_occluders(&elements, screen),
+                vec![Some(2), None, None, None]
+            );
+            assert_eq!(occluded_by_later_element(&elements, screen, 0), Some(2));
+        }
+        elements[2].clickable = false;
+        assert_eq!(compute_occluders(&elements, screen)[0], None);
+        elements[2].clickable = true;
+        elements[2].id = Some("com.example:id/bottom_sheet_container".into());
+        assert_eq!(compute_occluders(&elements, screen)[0], None);
     }
 
     #[test]
