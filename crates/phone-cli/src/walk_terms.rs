@@ -11,6 +11,8 @@
 
 use std::sync::LazyLock;
 
+use lusor_drivers::interact::{fold_turkish_i, split_nukta};
+
 use crate::walk_android_labels::ANDROID_LABELS;
 
 /// `(english term, localized terms)`. The first matching row wins.
@@ -194,17 +196,21 @@ fn holds_term(hay: &str, term: &Term) -> bool {
     })
 }
 
-/// Lowercases and unifies apostrophes and the Bengali letters that have two encodings.
+/// Lowercases and unifies apostrophes and the Hindi and Bengali letters that have two encodings.
 fn fold(raw: &str) -> String {
-    let lowered = raw.trim().to_lowercase();
+    let mut text = String::with_capacity(raw.len());
+    for c in raw.trim().chars() {
+        match split_nukta(c) {
+            Some(parts) => text.extend(parts),
+            None => text.push(c),
+        }
+    }
+    let lowered = text.to_lowercase();
     // Turkish İ lowercases to i plus U+0307, and ASCII I lowercases to i instead of ı, so
     // uppercase labels such as SİL, KALDIR and SATIN AL would miss the terms sil, kaldır and
     // satın al. Fold both forms onto i, for labels and for the terms themselves.
-    lusor_drivers::interact::fold_turkish_i(&lowered)
+    fold_turkish_i(&lowered)
         .replace(['\u{2018}', '\u{2019}', '\u{02BC}'], "'")
-        .replace('\u{09DF}', "\u{09AF}\u{09BC}")
-        .replace('\u{09DC}', "\u{09A1}\u{09BC}")
-        .replace('\u{09DD}', "\u{09A2}\u{09BC}")
         .replace('\u{00A0}', " ")
         // Soft hyphens and zero-width characters, which Android's own labels contain.
         .replace(
@@ -361,6 +367,9 @@ mod tests {
             ("অ্যাকাউন্ট মুছুন", "delete"),
             ("আনইনস্টল করুন", "uninstall"),
             ("পাসও\u{09DF}ার্ড", "password"),
+            ("\u{095E}ोर्स स्टॉप", "force stop"),
+            ("अभी \u{0959}रीदें", "buy"),
+            ("पैसे ट्रांस\u{095E}र करें", "transfer"),
             ("حذف الحساب", "delete"),
             ("ลบบัญชี", "delete"),
             ("アカウントを削除", "delete"),

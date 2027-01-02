@@ -1573,6 +1573,31 @@ fn is_invisible_format_char(ch: char) -> bool {
     )
 }
 
+/// Splits a Devanagari or Bengali letter that carries a built-in nukta (dot below) into its base
+/// letter and the nukta. Unicode treats both spellings as the same text and they look identical,
+/// but apps, keyboards and agents do not agree on which one to produce.
+#[must_use]
+pub fn split_nukta(ch: char) -> Option<[char; 2]> {
+    let (base, nukta) = match ch {
+        '\u{0929}' => ('\u{0928}', '\u{093C}'),
+        '\u{0931}' => ('\u{0930}', '\u{093C}'),
+        '\u{0934}' => ('\u{0933}', '\u{093C}'),
+        '\u{0958}' => ('\u{0915}', '\u{093C}'),
+        '\u{0959}' => ('\u{0916}', '\u{093C}'),
+        '\u{095A}' => ('\u{0917}', '\u{093C}'),
+        '\u{095B}' => ('\u{091C}', '\u{093C}'),
+        '\u{095C}' => ('\u{0921}', '\u{093C}'),
+        '\u{095D}' => ('\u{0922}', '\u{093C}'),
+        '\u{095E}' => ('\u{092B}', '\u{093C}'),
+        '\u{095F}' => ('\u{092F}', '\u{093C}'),
+        '\u{09DC}' => ('\u{09A1}', '\u{09BC}'),
+        '\u{09DD}' => ('\u{09A2}', '\u{09BC}'),
+        '\u{09DF}' => ('\u{09AF}', '\u{09BC}'),
+        _ => return None,
+    };
+    Some([base, nukta])
+}
+
 fn normalize_words(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut need_space = false;
@@ -1592,7 +1617,10 @@ fn normalize_words(raw: &str) -> String {
         }
         match ch {
             '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' => out.push('-'),
-            other => out.push(other),
+            other => match split_nukta(other) {
+                Some(parts) => out.extend(parts),
+                None => out.push(other),
+            },
         }
     }
     out.to_lowercase()
@@ -3502,6 +3530,36 @@ mod tests {
             match_elements(&els, &Selector::text("\u{0085}Hello World")).len(),
             0
         );
+    }
+
+    #[test]
+    fn matches_both_spellings_of_nukta_letters_in_selectors() {
+        // "Sound" in Hindi and "read" in Bengali: one code point, then base letter plus nukta.
+        for (single, split) in [
+            ("आवा\u{095B}", "आवा\u{091C}\u{093C}"),
+            ("প\u{09DC}ুন", "প\u{09A1}\u{09BC}ুন"),
+        ] {
+            for (label, query) in [(single, split), (split, single)] {
+                let els = vec![
+                    sample_el(label, None, None, "TextView", [0, 0, 100, 40]),
+                    sample_el("", Some(label), None, "Button", [0, 50, 100, 40]),
+                ];
+                assert_eq!(match_elements(&els, &Selector::text(query)).len(), 1);
+                assert_eq!(match_elements(&els, &Selector::desc(query)).len(), 1);
+                let part = Selector::text(query).with_exact(false);
+                assert_eq!(match_elements(&els, &part).len(), 1);
+            }
+        }
+
+        // The nukta is kept: a letter without it is a different letter.
+        let els = vec![sample_el(
+            "आवा\u{095B}",
+            None,
+            None,
+            "TextView",
+            [0, 0, 100, 40],
+        )];
+        assert!(match_elements(&els, &Selector::text("आवा\u{091C}")).is_empty());
     }
 
     #[test]
