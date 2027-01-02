@@ -100,6 +100,7 @@ impl MockBackend {
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 },
                 InteractElement {
                     r#ref: None,
@@ -115,6 +116,7 @@ impl MockBackend {
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 },
                 InteractElement {
                     r#ref: None,
@@ -130,6 +132,7 @@ impl MockBackend {
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 },
             ],
             ..Self::default()
@@ -827,6 +830,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
         disabled: None,
         focused: None,
         clickable: false,
+        scrollable: false,
     }];
     let mut chrome_engine = InteractEngine::new(chrome_backend);
     let _ = execute_engine_snapshot(&mut chrome_engine, false).expect("chrome snapshot");
@@ -875,6 +879,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
         disabled: Some(true),
         focused: None,
         clickable: false,
+        scrollable: false,
     });
     let mut ime_node_engine = InteractEngine::new(ime_node_backend);
     let _ = execute_engine_snapshot(&mut ime_node_engine, false).expect("ime node snapshot");
@@ -1038,6 +1043,7 @@ fn mock_scroll_element(frame: Frame, class: &str, text: Option<&str>) -> Interac
         disabled: None,
         focused: None,
         clickable: false,
+        scrollable: false,
     }
 }
 
@@ -1466,6 +1472,7 @@ fn last_observed_survives_an_action_and_records_the_action() {
             disabled: None,
             focused: None,
             clickable: true,
+            scrollable: false,
         }],
         formatted: None,
     };
@@ -1942,6 +1949,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         disabled: Some(false),
         focused: None,
         clickable: false,
+        scrollable: false,
     };
     let button = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -1957,6 +1965,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         disabled: Some(false),
         focused: None,
         clickable: false,
+        scrollable: false,
     };
     let selected_text = InteractElement {
         r#ref: Some("e2".to_string()),
@@ -1972,6 +1981,7 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         disabled: Some(false),
         focused: None,
         clickable: false,
+        scrollable: false,
     };
     assert!(!crate::output::is_element_interactive(&layout));
     assert!(crate::output::is_element_interactive(&button));
@@ -3019,21 +3029,14 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         disabled: Some(false),
         focused: None,
         clickable: false,
+        scrollable: false,
     };
     let inert_text_view = InteractElement {
         r#ref: Some("e1".to_string()),
         frame: [0, 0, 300, 44],
         text: Some("Header".to_string()),
-        desc: None,
-        id: None,
         class: "android.widget.TextView".to_string(),
-        value: None,
-        range: None,
-        checked: Some(false),
-        selected: Some(false),
-        disabled: Some(false),
-        focused: None,
-        clickable: false,
+        ..ios_text_view.clone()
     };
     assert!(crate::output::is_element_interactive(&ios_text_view));
     assert!(!crate::output::is_element_interactive(&inert_text_view));
@@ -4096,6 +4099,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
             InteractElement {
                 r#ref: Some("e1".to_string()),
@@ -4111,6 +4115,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
             InteractElement {
                 r#ref: Some("e2".to_string()),
@@ -4126,6 +4131,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
             InteractElement {
                 r#ref: Some("e3".to_string()),
@@ -4141,6 +4147,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
             InteractElement {
                 r#ref: Some("e4".to_string()),
@@ -4156,6 +4163,7 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 disabled: Some(true),
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
         ],
         formatted: None,
@@ -5303,6 +5311,7 @@ fn map_record_live_polling_infers_transitions_and_flushes_atomically() {
         disabled: None,
         focused: None,
         clickable: false,
+        scrollable: false,
     };
 
     let backend = SequenceBackend {
@@ -5423,6 +5432,7 @@ fn walk_bfs_denylist_dry_run_and_checkpoint_resume() {
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             };
             match screen {
                 ScreenId::Home => vec![
@@ -6193,6 +6203,7 @@ fn walk_replay_aborts_on_wrong_screen_wrong_app_denylist_or_switch_control() {
         disabled: None,
         focused: None,
         clickable: false,
+        scrollable: false,
     };
 
     let root_app = "com.android.settings";
@@ -7070,6 +7081,7 @@ impl MockLiveDevice {
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             }],
             actions_log: Arc::clone(&log),
         };
@@ -7941,6 +7953,7 @@ fn make_record_screen(
         disabled: None,
         focused: None,
         clickable: false,
+        scrollable: false,
     }];
     elements.extend(extra);
     SnapshotScreen {
@@ -8113,6 +8126,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         disabled: None,
         focused: None,
         clickable: false,
+        scrollable: false,
     };
     let btn_shop = InteractElement {
         r#ref: Some("e1".to_string()),
@@ -8128,6 +8142,7 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         disabled: None,
         focused: None,
         clickable: false,
+        scrollable: false,
     };
 
     let png_a = sample_png_bytes(1);
@@ -8520,6 +8535,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
             InteractElement {
                 r#ref: Some("e2".to_string()),
@@ -8535,6 +8551,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
             InteractElement {
                 r#ref: Some("e3".to_string()),
@@ -8550,6 +8567,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
             InteractElement {
                 r#ref: Some("e4".to_string()),
@@ -8565,6 +8583,7 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             },
         ],
     );
@@ -9251,6 +9270,7 @@ fn record_sanitize_redacts_quoted_password_values_and_json_keys() {
             disabled: None,
             focused: None,
             clickable: false,
+            scrollable: false,
         }],
     );
     let mut device = MockRecordDevice::new(
@@ -9463,6 +9483,7 @@ fn record_sanitize_redacts_multiline_json_quoted_passwords() {
             disabled: None,
             focused: None,
             clickable: false,
+            scrollable: false,
         }],
     );
     let mut device = MockRecordDevice::new(
@@ -12962,6 +12983,7 @@ fn snapshot_screenshot_attachment_png_dimensions_and_mcp_image_content() {
             disabled: None,
             focused: None,
             clickable: false,
+            scrollable: false,
         }],
         formatted: None,
     };
@@ -18336,6 +18358,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: None,
                         clickable: false,
+                        scrollable: false,
                     },
                     InteractElement {
                         r#ref: None,
@@ -18351,6 +18374,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: Some(true),
                         clickable: false,
+                        scrollable: false,
                     },
                 ],
                 formatted: None,
@@ -18892,6 +18916,7 @@ mod daemon_and_android_dex_tests {
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             };
             self.inner.screen_reads.fetch_add(1, Ordering::SeqCst);
             Ok(RawScreen {
@@ -19499,6 +19524,7 @@ mod daemon_and_android_dex_tests {
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 }],
                 formatted: None,
             })
@@ -20667,6 +20693,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: None,
                         clickable: false,
+                        scrollable: false,
                     },
                     InteractElement {
                         r#ref: None,
@@ -20682,6 +20709,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: None,
                         clickable: false,
+                        scrollable: false,
                     },
                     InteractElement {
                         r#ref: None,
@@ -20697,6 +20725,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: None,
                         clickable: true,
+                        scrollable: false,
                     },
                     InteractElement {
                         r#ref: None,
@@ -20712,6 +20741,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: None,
                         clickable: true,
+                        scrollable: false,
                     },
                 ],
                 formatted: Some(
@@ -20743,6 +20773,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: None,
                         clickable: false,
+                        scrollable: false,
                     },
                     InteractElement {
                         r#ref: None,
@@ -20758,6 +20789,7 @@ mod daemon_and_android_dex_tests {
                         disabled: None,
                         focused: None,
                         clickable: true,
+                        scrollable: false,
                     },
                 ],
                 formatted: Some(
@@ -22161,6 +22193,7 @@ mod vision_hybrid_tests {
             disabled: None,
             focused: None,
             clickable: false,
+            scrollable: false,
         };
         let raw_ax = RawScreen {
             size: Some(ScreenSize::new(390, 844)),
@@ -22361,6 +22394,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 },
                 InteractElement {
                     r#ref: Some("e1".to_string()),
@@ -22376,6 +22410,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 },
             ],
             formatted: None,
@@ -22544,6 +22579,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             }],
             formatted: None,
         };
@@ -23068,6 +23104,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 disabled: None,
                 focused: None,
                 clickable: false,
+                scrollable: false,
             }],
             formatted: None,
         };
@@ -23708,6 +23745,7 @@ fn daemon_endpoint_change_invalidates_persisted_snapshot_and_bounds_resolver_tim
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 }],
                 formatted: None,
             })
@@ -24489,6 +24527,7 @@ fn daemon_discovered_wda_endpoint_change_invalidates_refs_and_reopens_actor() {
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 }],
                 formatted: None,
             })

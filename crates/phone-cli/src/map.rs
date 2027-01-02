@@ -4619,6 +4619,7 @@ mod tests {
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 },
                 InteractElement {
                     r#ref: Some("e1".to_string()),
@@ -4634,6 +4635,7 @@ mod tests {
                     disabled: None,
                     focused: None,
                     clickable: true,
+                    scrollable: false,
                 },
                 InteractElement {
                     r#ref: Some("e2".to_string()),
@@ -4649,6 +4651,7 @@ mod tests {
                     disabled: None,
                     focused: None,
                     clickable: false,
+                    scrollable: false,
                 },
                 InteractElement {
                     r#ref: Some("e3".to_string()),
@@ -4664,6 +4667,7 @@ mod tests {
                     disabled: None,
                     focused: None,
                     clickable: true,
+                    scrollable: false,
                 },
                 InteractElement {
                     r#ref: Some("e4".to_string()),
@@ -4679,6 +4683,7 @@ mod tests {
                     disabled: None,
                     focused: None,
                     clickable: true,
+                    scrollable: false,
                 },
             ],
             formatted: None,

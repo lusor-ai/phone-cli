@@ -81,6 +81,10 @@ pub struct InteractElement {
     /// Skipped during serialization so the public element JSON schema stays unchanged.
     #[serde(skip)]
     pub clickable: bool,
+    /// Scrollable state when reported (for example Android `scrollable="true"`).
+    /// Skipped during serialization so the public element JSON schema stays unchanged.
+    #[serde(skip)]
+    pub scrollable: bool,
 }
 
 impl InteractElement {
@@ -103,6 +107,7 @@ impl InteractElement {
             disabled: (!node.flags.enabled).then_some(true),
             focused: node.flags.focused.then_some(true),
             clickable: node.flags.clickable,
+            scrollable: node.flags.scrollable,
         }
     }
 
@@ -3322,6 +3327,7 @@ mod tests {
             disabled: None,
             focused: None,
             clickable: false,
+            scrollable: false,
         }
     }
 
@@ -5450,6 +5456,7 @@ mod tests {
                     disabled: None,
                     focused: None,
                     clickable: true,
+                    scrollable: false,
                 }],
                 formatted: None,
             },

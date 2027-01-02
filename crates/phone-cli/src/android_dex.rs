@@ -3501,4 +3501,40 @@ mod tests {
         assert_eq!(layered_occ[layered_idx("Dialog OK")], None);
         assert!(layered_occ[layered_idx("Background Button")].is_some());
     }
+
+    #[test]
+    fn dex_capture_preserves_scrollable_flag_across_window_layer_reorder() {
+        let capture = json!({
+            "package_name": "com.example.compose",
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.view.View",
+                    "text": "SheetList",
+                    "bounds": { "left": 0, "top": 1152, "right": 1080, "bottom": 2280 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "window_layer": 2,
+                    "flags": { "scrollable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.view.View",
+                    "text": "Backdrop",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "window_layer": 1,
+                    "flags": { "scrollable": false, "enabled": true }
+                }
+            ]
+        });
+        let raw = parse_dex_capture_to_raw_screen(&capture).expect("parse layered scrollable");
+        assert_eq!(raw.elements.len(), 2);
+        assert_eq!(raw.elements[0].text.as_deref(), Some("Backdrop"));
+        assert!(!raw.elements[0].scrollable);
+        assert_eq!(raw.elements[1].text.as_deref(), Some("SheetList"));
+        assert!(raw.elements[1].scrollable);
+    }
 }

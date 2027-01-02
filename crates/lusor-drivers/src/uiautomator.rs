@@ -2003,4 +2003,28 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn uiautomator_preserves_scrollable_flag_across_drawing_order_reorder() {
+        let xml = r#"<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">
+    <node class="android.view.View" text="SheetList" drawing-order="2" scrollable="true" enabled="true" bounds="[0,1152][1080,2280]" />
+    <node class="android.view.View" text="Backdrop" drawing-order="1" scrollable="false" enabled="true" bounds="[0,0][1080,2400]" />
+  </node>
+</hierarchy>"#;
+        let raw = parse_uiautomator_snapshot(xml, Some(ScreenSize::new(1080, 2400)));
+        let sheet_idx = raw
+            .elements
+            .iter()
+            .position(|el| el.text.as_deref() == Some("SheetList"))
+            .expect("sheet present");
+        let back_idx = raw
+            .elements
+            .iter()
+            .position(|el| el.text.as_deref() == Some("Backdrop"))
+            .expect("backdrop present");
+        assert!(back_idx < sheet_idx, "drawing-order must reorder siblings");
+        assert!(!raw.elements[back_idx].scrollable);
+        assert!(raw.elements[sheet_idx].scrollable);
+    }
 }

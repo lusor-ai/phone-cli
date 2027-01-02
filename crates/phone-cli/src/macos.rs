@@ -1364,6 +1364,7 @@ pub fn parse_snapshot_response(value: &Value) -> Result<RawScreen, CliError> {
             disabled: (!enabled).then_some(true),
             focused: focused.then_some(true),
             clickable: false,
+            scrollable: false,
         });
     }
 

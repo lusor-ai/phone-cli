@@ -1077,6 +1077,8 @@ struct DaemonSnapshotScreenWire {
     screen: SnapshotScreen,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clickable_flags: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scrollable_flags: Vec<bool>,
     platform: Platform,
 }
 
@@ -1087,9 +1089,15 @@ impl DaemonSnapshotScreenWire {
         } else {
             Vec::new()
         };
+        let scrollable_flags = if screen.elements.iter().any(|el| el.scrollable) {
+            screen.elements.iter().map(|el| el.scrollable).collect()
+        } else {
+            Vec::new()
+        };
         Self {
             screen,
             clickable_flags,
+            scrollable_flags,
             platform,
         }
     }
@@ -1097,6 +1105,11 @@ impl DaemonSnapshotScreenWire {
     fn into_screen_and_platform(mut self) -> (SnapshotScreen, Platform) {
         for (el, clickable) in self.screen.elements.iter_mut().zip(self.clickable_flags) {
             el.clickable = clickable;
+        }
+        if self.scrollable_flags.len() == self.screen.elements.len() {
+            for (el, scrollable) in self.screen.elements.iter_mut().zip(self.scrollable_flags) {
+                el.scrollable = scrollable;
+            }
         }
         (self.screen, self.platform)
     }
@@ -4150,6 +4163,7 @@ fn parse_legacy_snapshot_json(
             disabled: item.get("disabled").and_then(Value::as_bool),
             focused: item.get("focused").and_then(Value::as_bool),
             clickable: false,
+            scrollable: false,
         });
     }
     Ok(SnapshotScreen {
@@ -4535,6 +4549,33 @@ mod tests {
             "normal snapshot reply must omit rawScreen: {encoded_resp}"
         );
 
+        let el0 = InteractElement {
+            r#ref: Some("e0".to_string()),
+            frame: [0, 100, 1080, 120],
+            text: Some("Home".to_string()),
+            desc: None,
+            id: Some("com.example.shop:id/toolbar_title".to_string()),
+            class: "android.widget.TextView".to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            clickable: false,
+            scrollable: false,
+        };
+        let el1 = InteractElement {
+            r#ref: Some("e1".to_string()),
+            frame: [40, 2000, 200, 100],
+            text: None,
+            desc: Some("Profile".to_string()),
+            id: Some("com.example.shop:id/tab_profile".to_string()),
+            class: "android.view.ViewGroup".to_string(),
+            selected: Some(true),
+            clickable: true,
+            ..el0.clone()
+        };
         let screen = SnapshotScreen {
             seq: 4,
             size: Some(ScreenSize {
@@ -4542,38 +4583,7 @@ mod tests {
                 height: 2400,
             }),
             app: Some("com.example.shop".to_string()),
-            elements: vec![
-                InteractElement {
-                    r#ref: Some("e0".to_string()),
-                    frame: [0, 100, 1080, 120],
-                    text: Some("Home".to_string()),
-                    desc: None,
-                    id: Some("com.example.shop:id/toolbar_title".to_string()),
-                    class: "android.widget.TextView".to_string(),
-                    value: None,
-                    range: None,
-                    checked: None,
-                    selected: None,
-                    disabled: None,
-                    focused: None,
-                    clickable: false,
-                },
-                InteractElement {
-                    r#ref: Some("e1".to_string()),
-                    frame: [40, 2000, 200, 100],
-                    text: None,
-                    desc: Some("Profile".to_string()),
-                    id: Some("com.example.shop:id/tab_profile".to_string()),
-                    class: "android.view.ViewGroup".to_string(),
-                    value: None,
-                    range: None,
-                    checked: None,
-                    selected: Some(true),
-                    disabled: None,
-                    focused: None,
-                    clickable: true,
-                },
-            ],
+            elements: vec![el0, el1],
             formatted: Some(
                 "<TextView text=\"Home\" />\n[1]<ViewGroup desc=\"Profile\" scrollable=true password=true />"
                     .to_string(),
@@ -4589,6 +4599,87 @@ mod tests {
         assert_eq!(restored_screen, screen);
         assert!(!restored_screen.elements[0].clickable);
         assert!(restored_screen.elements[1].clickable);
+    }
+
+    #[test]
+    fn daemon_snapshot_wire_roundtrips_scrollable_flags_and_handles_legacy_or_mismatched_payloads()
+    {
+        let el0 = InteractElement {
+            r#ref: Some("e0".to_string()),
+            frame: [0, 78, 1080, 913],
+            text: None,
+            desc: Some("Close sheet".to_string()),
+            id: None,
+            class: "android.view.View".to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            clickable: true,
+            scrollable: false,
+        };
+        let mut el1 = el0.clone();
+        el1.r#ref = Some("e1".to_string());
+        el1.frame = [0, 1152, 1080, 1128];
+        el1.desc = None;
+        el1.clickable = false;
+        el1.scrollable = true;
+
+        let screen = SnapshotScreen {
+            seq: 7,
+            size: Some(ScreenSize {
+                width: 1080,
+                height: 2400,
+            }),
+            app: Some("com.android.vending".to_string()),
+            elements: vec![el0.clone(), el1.clone()],
+            formatted: None,
+        };
+        let wire = DaemonSnapshotScreenWire::from_screen(screen.clone(), Platform::Android);
+        let encoded = serde_json::to_value(&wire).expect("encode wire");
+        assert_eq!(encoded["clickableFlags"], json!([true, false]));
+        assert_eq!(encoded["scrollableFlags"], json!([false, true]));
+        assert!(encoded["screen"]["elements"][1].get("scrollable").is_none());
+
+        let restored: DaemonSnapshotScreenWire =
+            serde_json::from_value(encoded.clone()).expect("decode wire");
+        let (restored_screen, restored_platform) = restored.into_screen_and_platform();
+        assert_eq!(restored_platform, Platform::Android);
+        assert_eq!(restored_screen, screen);
+        assert!(!restored_screen.elements[0].scrollable);
+        assert!(restored_screen.elements[1].scrollable);
+
+        // Omit scrollableFlags when no element is scrollable.
+        let mut non_scroll_screen = screen;
+        non_scroll_screen.elements[1].scrollable = false;
+        let non_scroll_wire =
+            DaemonSnapshotScreenWire::from_screen(non_scroll_screen, Platform::Android);
+        let non_scroll_encoded = serde_json::to_value(&non_scroll_wire).expect("encode empty");
+        assert!(non_scroll_encoded.get("scrollableFlags").is_none());
+
+        // Legacy payload without scrollableFlags decodes safely with scrollable = false.
+        let mut legacy = encoded.clone();
+        legacy
+            .as_object_mut()
+            .expect("wire object")
+            .remove("scrollableFlags");
+        let (legacy_screen, _) = serde_json::from_value::<DaemonSnapshotScreenWire>(legacy)
+            .expect("decode legacy wire")
+            .into_screen_and_platform();
+        assert!(!legacy_screen.elements[0].scrollable);
+        assert!(!legacy_screen.elements[1].scrollable);
+        assert!(legacy_screen.elements[0].clickable);
+
+        // Length-mismatched scrollableFlags fails closed rather than misaligning elements.
+        let mut mismatched = encoded;
+        mismatched["scrollableFlags"] = json!([true]);
+        let (mismatched_screen, _) = serde_json::from_value::<DaemonSnapshotScreenWire>(mismatched)
+            .expect("decode mismatched wire")
+            .into_screen_and_platform();
+        assert!(!mismatched_screen.elements[0].scrollable);
+        assert!(!mismatched_screen.elements[1].scrollable);
     }
 
     #[test]

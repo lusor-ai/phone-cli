@@ -1380,6 +1380,7 @@ mod tests {
             disabled: None,
             focused: None,
             clickable,
+            scrollable: false,
         }
     }
 
@@ -2249,6 +2250,7 @@ mod tests {
             disabled: None,
             focused: None,
             clickable: false,
+            scrollable: false,
         });
         for (idx, el) in elements.iter_mut().enumerate() {
             el.r#ref = Some(format!("e{idx}"));
@@ -2310,6 +2312,7 @@ mod tests {
                 value: None,
                 frame,
                 clickable: false,
+                scrollable: false,
                 checked: None,
                 disabled: None,
                 selected,
@@ -2521,6 +2524,7 @@ mod tests {
             value: None,
             frame: [0, 0, 100, 40],
             clickable: false,
+            scrollable: false,
             checked: None,
             disabled,
             selected: None,
@@ -2579,6 +2583,7 @@ mod tests {
             value: None,
             frame,
             clickable: false,
+            scrollable: false,
             checked: None,
             disabled: None,
             selected: selected.then_some(true),
@@ -2824,5 +2829,46 @@ mod tests {
         assert!(compact.contains("[e2] view selected"), "{compact}");
         assert!(!compact.contains("First"), "{compact}");
         assert!(!compact.contains("Second"), "{compact}");
+    }
+
+    #[test]
+    fn display_elements_preserves_scrollable_and_json_omits_it() {
+        let mut wrapper = make_drive_el(
+            "e0",
+            "android.view.View",
+            None,
+            None,
+            None,
+            [0, 1152, 1080, 1128],
+            false,
+        );
+        wrapper.scrollable = true;
+        let child = make_drive_el(
+            "e1",
+            "android.widget.Button",
+            Some("Install"),
+            None,
+            None,
+            [40, 1200, 300, 100],
+            true,
+        );
+        let screen = SnapshotScreen {
+            seq: 5,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.android.vending".to_string()),
+            elements: vec![wrapper, child],
+            formatted: Some(
+                "[1]<View /> \"Sheet\"  [0,1152][1080,2280]\n[2]<Button /> \"Install\"  [40,1200][340,1300]"
+                    .to_string(),
+            ),
+        };
+        let displayed: Vec<_> = display_elements(&screen, true).collect();
+        assert_eq!(displayed.len(), 2);
+        assert_eq!(displayed[0].text.as_deref(), Some("Sheet"));
+        assert!(displayed[0].scrollable);
+        assert!(!displayed[1].scrollable);
+
+        let json_out = snapshot_to_json(&screen, true);
+        assert!(!json_out.to_string().contains("scrollable"));
     }
 }

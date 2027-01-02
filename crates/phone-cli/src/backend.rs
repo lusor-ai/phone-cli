@@ -674,9 +674,10 @@ fn element_is_scroll_container(
     idx: usize,
     chrome_flags: Option<&[(bool, bool)]>,
 ) -> bool {
-    let flagged = chrome_flags
-        .and_then(|flags| flags.get(idx).copied())
-        .is_some_and(|(scrollable, _)| scrollable);
+    let flagged = el.scrollable
+        || chrome_flags
+            .and_then(|flags| flags.get(idx).copied())
+            .is_some_and(|(scrollable, _)| scrollable);
     flagged || is_known_scroll_container_class(&el.class)
 }
 
@@ -7222,6 +7223,7 @@ mod tests {
                     disabled: Some(false),
                     focused: Some(true),
                     clickable: true,
+                    scrollable: false,
                 }],
                 formatted: None,
             })

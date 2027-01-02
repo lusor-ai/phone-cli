@@ -72,8 +72,9 @@ impl PersistedSession {
 
 /// On-disk form of a [`PersistedSession`].
 ///
-/// `InteractElement::clickable` is left out of the element schema, but the continuity check needs
-/// it to tell a clickable row from passive edge chrome, so it is stored beside the session.
+/// `InteractElement::clickable` and `InteractElement::scrollable` are left out of the element
+/// schema, but continuity checks and scroll-container clamping need them, so they are stored
+/// beside the session.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionFile<S> {
@@ -85,6 +86,12 @@ struct SessionFile<S> {
     /// Indexes of the clickable elements in `last_observed`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     last_observed_clickable_elements: Vec<usize>,
+    /// Indexes of the scrollable elements in `snapshot`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scrollable_elements: Vec<usize>,
+    /// Indexes of the scrollable elements in `last_observed`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    last_observed_scrollable_elements: Vec<usize>,
 }
 
 fn clickable_indexes(snapshot: Option<&SnapshotScreen>) -> Vec<usize> {
@@ -106,12 +113,33 @@ fn restore_clickable(snapshot: &mut Option<SnapshotScreen>, indexes: Vec<usize>)
     }
 }
 
+fn scrollable_indexes(snapshot: Option<&SnapshotScreen>) -> Vec<usize> {
+    snapshot
+        .into_iter()
+        .flat_map(|snap| &snap.elements)
+        .enumerate()
+        .filter_map(|(idx, el)| el.scrollable.then_some(idx))
+        .collect()
+}
+
+fn restore_scrollable(snapshot: &mut Option<SnapshotScreen>, indexes: Vec<usize>) {
+    if let Some(snapshot) = snapshot {
+        for idx in indexes {
+            if let Some(el) = snapshot.elements.get_mut(idx) {
+                el.scrollable = true;
+            }
+        }
+    }
+}
+
 impl<'a> SessionFile<&'a PersistedSession> {
     fn new(session: &'a PersistedSession) -> Self {
         Self {
             session,
             clickable_elements: clickable_indexes(session.snapshot.as_ref()),
             last_observed_clickable_elements: clickable_indexes(session.last_observed.as_ref()),
+            scrollable_elements: scrollable_indexes(session.snapshot.as_ref()),
+            last_observed_scrollable_elements: scrollable_indexes(session.last_observed.as_ref()),
         }
     }
 }
@@ -122,6 +150,11 @@ impl SessionFile<PersistedSession> {
         restore_clickable(
             &mut self.session.last_observed,
             self.last_observed_clickable_elements,
+        );
+        restore_scrollable(&mut self.session.snapshot, self.scrollable_elements);
+        restore_scrollable(
+            &mut self.session.last_observed,
+            self.last_observed_scrollable_elements,
         );
         self.session
     }
@@ -632,4 +665,155 @@ pub fn save_session(sessions_dir: &Path, session: &PersistedSession) -> Result<(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lusor_drivers::interact::InteractElement;
+    use lusor_drivers::ScreenSize;
+    use serde_json::json;
+
+    fn sample_el(class: &str, scrollable: bool, clickable: bool) -> InteractElement {
+        InteractElement {
+            r#ref: Some("e0".to_string()),
+            frame: [0, 1152, 1080, 1128],
+            text: None,
+            desc: None,
+            id: None,
+            class: class.to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            clickable,
+            scrollable,
+        }
+    }
+
+    #[test]
+    fn session_file_roundtrips_scrollable_and_omits_when_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let snapshot = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.android.vending".to_string()),
+            elements: vec![
+                sample_el("android.view.View", false, true),
+                sample_el("android.view.View", true, false),
+            ],
+            formatted: None,
+        };
+        let last_observed = SnapshotScreen {
+            seq: 2,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.android.vending".to_string()),
+            elements: vec![
+                sample_el("android.view.View", true, false),
+                sample_el("android.widget.TextView", false, false),
+            ],
+            formatted: None,
+        };
+        let session = PersistedSession {
+            key: "scroll-test".to_string(),
+            platform: TargetPlatform::Android,
+            device: "dev-1".to_string(),
+            endpoint: None,
+            cloud: false,
+            cloud_task_id: None,
+            seq: 2,
+            snapshot: Some(snapshot),
+            last_observed: Some(last_observed),
+            actions_since_observed: Some(Vec::new()),
+        };
+        save_session(dir.path(), &session).expect("save session");
+        let raw_json: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("scroll-test.json")).expect("read"),
+        )
+        .expect("parse");
+        assert_eq!(raw_json["scrollableElements"], json!([1]));
+        assert_eq!(raw_json["lastObservedScrollableElements"], json!([0]));
+        assert!(raw_json["snapshot"]["elements"][1]
+            .get("scrollable")
+            .is_none());
+
+        let loaded = load_session_optional(dir.path(), "scroll-test")
+            .expect("load")
+            .expect("present");
+        let snap = loaded.snapshot.expect("snapshot");
+        assert!(!snap.elements[0].scrollable);
+        assert!(snap.elements[0].clickable);
+        assert!(snap.elements[1].scrollable);
+        assert!(!snap.elements[1].clickable);
+        let obs = loaded.last_observed.expect("last_observed");
+        assert!(obs.elements[0].scrollable);
+        assert!(!obs.elements[1].scrollable);
+
+        let non_scrollable = PersistedSession {
+            key: "no-scroll".to_string(),
+            snapshot: Some(SnapshotScreen {
+                seq: 3,
+                size: Some(ScreenSize::new(1080, 2400)),
+                app: Some("com.example.app".to_string()),
+                elements: vec![sample_el("android.widget.TextView", false, false)],
+                formatted: None,
+            }),
+            last_observed: None,
+            ..session
+        };
+        save_session(dir.path(), &non_scrollable).expect("save non-scrollable");
+        let raw_empty: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(dir.path().join("no-scroll.json")).expect("read empty"),
+        )
+        .expect("parse empty");
+        assert!(raw_empty.get("scrollableElements").is_none());
+        assert!(raw_empty.get("lastObservedScrollableElements").is_none());
+    }
+
+    #[test]
+    fn session_file_loads_legacy_json_and_ignores_oob_scrollable_indexes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy = json!({
+            "key": "legacy",
+            "platform": "android",
+            "device": "dev-1",
+            "cloud": false,
+            "seq": 1,
+            "snapshot": {
+                "seq": 1,
+                "size": { "width": 1080, "height": 2400 },
+                "app": "com.example.app",
+                "elements": [
+                    { "frame": [0, 0, 1080, 200], "class": "android.view.View" }
+                ]
+            }
+        });
+        fs::write(dir.path().join("legacy.json"), legacy.to_string()).expect("write legacy");
+        let loaded = load_session_optional(dir.path(), "legacy")
+            .expect("load legacy")
+            .expect("present");
+        assert!(!loaded.snapshot.expect("snapshot").elements[0].scrollable);
+
+        let oob = json!({
+            "key": "oob",
+            "platform": "android",
+            "device": "dev-1",
+            "cloud": false,
+            "seq": 1,
+            "snapshot": {
+                "seq": 1,
+                "elements": [
+                    { "frame": [0, 0, 1080, 200], "class": "android.view.View" }
+                ]
+            },
+            "scrollableElements": [0, 99]
+        });
+        fs::write(dir.path().join("oob.json"), oob.to_string()).expect("write oob");
+        let loaded_oob = load_session_optional(dir.path(), "oob")
+            .expect("load oob")
+            .expect("present");
+        assert!(loaded_oob.snapshot.expect("snapshot").elements[0].scrollable);
+    }
 }

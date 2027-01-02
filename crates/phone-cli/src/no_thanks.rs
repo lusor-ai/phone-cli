@@ -2198,6 +2198,7 @@ mod tests {
             disabled: None,
             focused: None,
             clickable: false,
+            scrollable: false,
         }
     }
 

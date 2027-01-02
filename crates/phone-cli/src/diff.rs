@@ -591,6 +591,7 @@ mod tests {
             disabled: None,
             focused: None,
             clickable: true,
+            scrollable: false,
         }
     }
 
