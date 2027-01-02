@@ -217,6 +217,8 @@ Options:
 
 Pass at most one target (`--ref`, `--text`, `--desc`, or `--res`). `--seq` requires `--ref`, and `--index` requires `--text`, `--desc`, or `--res`.
 
+On Android with the Helper DEX, a targeted `phone type` on a text field checks that the tap moved input focus there before it clears or types anything. A tap that lands while a list still settles after `phone scroll` only stops the list, and the field that had input focus keeps it, even off screen. In that case the command types nothing and fails with the error code `not_focused`; run the same command again. The check is part of the tap and adds no screen read. It does not run for targets that open another field (such as a search bar stand-in), for coordinates, or without the Helper DEX.
+
 ### `phone swipe`
 
 Swipes by cardinal direction (`up`, `down`, `left`, `right`) or explicit non-negative coordinates (`x1 y1 x2 y2`).

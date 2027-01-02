@@ -26,7 +26,7 @@ use lusor_drivers::humanize::{
     SwipeCatchOpts, MAX_DEX_HUMANIZED_TYPE_CHARS, SWIPE_CATCH_MAX_AFTER_MS,
     SWIPE_CATCH_MAX_DURATION_MS, SWIPE_CATCH_MAX_HOLD_MS, SWIPE_CATCH_MIN_HOLD_MS,
 };
-use lusor_drivers::interact::{InteractElement, RawScreen};
+use lusor_drivers::interact::{InteractElement, RawScreen, TapFocus};
 use lusor_drivers::uiautomator::{
     apply_paint_order_permutation, paint_order_permutation_for_flat_nodes, recover_control_names,
     ScreenSize,
@@ -143,6 +143,31 @@ fn adjust_chunked_type_error(
             }
         }
         other => other,
+    }
+}
+
+/// Reads the `focus` report of a `tap` sent with `await_focus`. `focus_bounds` holds the
+/// left, top, right and bottom of the element that kept input focus.
+fn parse_tap_focus(data: &Value) -> TapFocus {
+    match data.get("focus").and_then(Value::as_str) {
+        Some("taken") => TapFocus::Taken,
+        Some("kept") => {
+            let side = |i: usize| {
+                let value = data.get("focus_bounds")?.get(i)?.as_i64()?;
+                i32::try_from(value).ok()
+            };
+            let frame = (|| {
+                let (left, top, right, bottom) = (side(0)?, side(1)?, side(2)?, side(3)?);
+                Some([
+                    left,
+                    top,
+                    right.checked_sub(left)?,
+                    bottom.checked_sub(top)?,
+                ])
+            })();
+            TapFocus::Kept(frame)
+        }
+        _ => TapFocus::Unknown,
     }
 }
 
@@ -1608,6 +1633,36 @@ impl AndroidDexClient {
         Ok(seq)
     }
 
+    /// Taps `(x, y)` to focus a text field and reports whether input focus followed, in one
+    /// round trip (`await_focus`).
+    ///
+    /// The helper reads input focus before and after the tap. It waits, for at most half a
+    /// second, only while the element that had focus still has it and is not at the tap point.
+    /// A helper that does not know `await_focus` taps and reports nothing, which reads as
+    /// [`TapFocus::Unknown`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AndroidDexError`] on negative coordinates, transport failure, or remote error.
+    pub fn tap_awaiting_focus(
+        &mut self,
+        x: i32,
+        y: i32,
+        humanize: bool,
+    ) -> Result<TapFocus, AndroidDexError> {
+        if x < 0 || y < 0 {
+            return Err(AndroidDexError::InvalidInput(format!(
+                "tap coordinates must be non-negative (got ({x}, {y}))"
+            )));
+        }
+        let mut args = json!({ "x": x, "y": y, "await_focus": true });
+        if humanize {
+            args["humanize"] = json!(true);
+        }
+        let (_, data) = self.call("tap", Some(args))?;
+        Ok(parse_tap_focus(&data))
+    }
+
     /// Dispatches a long tap at `(x, y)` with an optional `duration_ms` (`300..=3000`).
     ///
     /// # Errors
@@ -2841,6 +2896,76 @@ mod tests {
             reconstructed.push_str(chunk);
         }
         assert_eq!(reconstructed, text);
+    }
+
+    use std::sync::{Arc, Mutex};
+
+    /// Answers every request with `data` and keeps the requests.
+    struct TapReplyTransport {
+        data: Value,
+        requests: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl DexLineTransport for TapReplyTransport {
+        fn roundtrip(&mut self, request_line: &str) -> Result<String, AndroidDexError> {
+            let parsed: Value = serde_json::from_str(request_line).expect("valid request json");
+            let id = parsed.get("id").and_then(Value::as_u64).unwrap_or(1);
+            self.requests.lock().expect("requests lock").push(parsed);
+            Ok(json!({ "id": id, "ok": true, "seq": 1, "data": self.data }).to_string())
+        }
+
+        fn transport_label(&self) -> &'static str {
+            "mock-tap-reply"
+        }
+
+        fn is_alive(&mut self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn android_dex_tap_awaiting_focus_is_one_rpc_and_reads_the_focus_report() {
+        let tap = |data: Value, humanize: bool| {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let transport = TapReplyTransport {
+                data,
+                requests: Arc::clone(&requests),
+            };
+            let mut client =
+                AndroidDexClient::from_transport("emulator-5554".to_string(), Box::new(transport));
+            let focus = client
+                .tap_awaiting_focus(540, 1200, humanize)
+                .expect("tap succeeds");
+            let sent = requests.lock().expect("requests lock").clone();
+            (focus, sent)
+        };
+
+        let (focus, sent) = tap(json!({ "x": 540.0, "y": 1200.0, "focus": "taken" }), false);
+        assert_eq!(focus, TapFocus::Taken);
+        assert_eq!(sent.len(), 1, "the focus report rides on the tap");
+        assert_eq!(sent[0]["op"], "tap");
+        assert_eq!(
+            sent[0]["args"],
+            json!({ "x": 540, "y": 1200, "await_focus": true })
+        );
+
+        // The field that kept focus was scrolled off the top: left, top, right, bottom.
+        let kept = json!({ "focus": "kept", "focus_bounds": [400, -310, 680, -190] });
+        let (focus, sent) = tap(kept, true);
+        assert_eq!(focus, TapFocus::Kept(Some([400, -310, 280, 120])));
+        assert_eq!(sent[0]["args"]["humanize"], json!(true));
+
+        let (focus, _) = tap(json!({ "focus": "kept" }), false);
+        assert_eq!(focus, TapFocus::Kept(None));
+
+        // No node has focus, focus is unreadable, or an older helper ignored the flag.
+        for data in [
+            json!({ "focus": "none" }),
+            json!({ "focus": "unknown" }),
+            json!({ "x": 540.0, "y": 1200.0 }),
+        ] {
+            assert_eq!(tap(data.clone(), false).0, TapFocus::Unknown, "{data}");
+        }
     }
 
     #[test]

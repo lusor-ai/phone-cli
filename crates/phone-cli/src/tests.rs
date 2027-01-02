@@ -18954,6 +18954,199 @@ mod daemon_and_android_dex_tests {
         }
     }
 
+    #[cfg(unix)]
+    use lusor_drivers::interact::TapFocus;
+
+    /// A [`FakeWarmPhone`] whose helper reports where input focus is after a tap on a text field.
+    #[cfg(unix)]
+    struct FocusReportingWarmPhone {
+        inner: FakeWarmPhone,
+        focus: TapFocus,
+    }
+
+    #[cfg(unix)]
+    impl InteractBackend for FocusReportingWarmPhone {
+        fn platform(&self) -> Platform {
+            Platform::Android
+        }
+
+        fn read_screen(&mut self) -> Result<RawScreen, String> {
+            self.inner.read_screen()
+        }
+
+        fn tap(&mut self, point: Point) -> Result<(), String> {
+            self.inner.tap(point)
+        }
+
+        fn tap_text_field(
+            &mut self,
+            point: Point,
+            humanize: bool,
+        ) -> Result<Option<TapFocus>, String> {
+            self.inner
+                .actions
+                .lock()
+                .expect("actions lock")
+                .push(format!(
+                    "tap_text_field:{},{}:humanize={humanize}",
+                    point.x, point.y
+                ));
+            Ok(Some(self.focus))
+        }
+
+        fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
+            self.inner.type_text(text, clear)
+        }
+
+        fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
+            self.inner.set_value(frame, value)
+        }
+
+        fn swipe(&mut self, start: Point, end: Point, duration_ms: u32) -> Result<(), String> {
+            self.inner.swipe(start, end, duration_ms)
+        }
+
+        fn key(&mut self, key: Option<&str>, key_code: Option<u32>) -> Result<(), String> {
+            self.inner.key(key, key_code)
+        }
+
+        fn back(&mut self) -> Result<(), String> {
+            self.inner.back()
+        }
+
+        fn home(&mut self) -> Result<(), String> {
+            self.inner.home()
+        }
+
+        fn recent(&mut self) -> Result<(), String> {
+            self.inner.recent()
+        }
+
+        fn open_app(&mut self, app: &str, activity: Option<&str>) -> Result<(), String> {
+            self.inner.open_app(app, activity)
+        }
+    }
+
+    #[cfg(unix)]
+    impl WarmDeviceBackend for FocusReportingWarmPhone {
+        fn driver_name(&self) -> &'static str {
+            self.inner.driver_name()
+        }
+
+        fn screenshot(&mut self) -> Result<Vec<u8>, CliError> {
+            self.inner.screenshot()
+        }
+    }
+
+    /// Runs `phone type 6 --text Search --clear` through the warm daemon against a phone that
+    /// reports `focus` for the focusing tap. Returns the result and the actions the phone got.
+    #[cfg(unix)]
+    fn type_through_daemon_with_focus_report(
+        focus: TapFocus,
+        extra_args: &[&str],
+    ) -> (Result<crate::output::CommandOutput, CliError>, Vec<String>) {
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = TempDir::new().expect("tempdir");
+        let _restore = EnvRestore(vec![
+            (DAEMON_ENV, std::env::var_os(DAEMON_ENV)),
+            (LEASES_FILE_ENV, std::env::var_os(LEASES_FILE_ENV)),
+        ]);
+        std::env::remove_var(DAEMON_ENV);
+        std::env::set_var(LEASES_FILE_ENV, dir.path().join("leases.json"));
+
+        let sock_path = dir.path().join("run").join("focus.sock");
+        let actions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let actions_c = Arc::clone(&actions);
+        let handle = spawn_in_process_daemon(DaemonServerConfig {
+            socket_path: sock_path.clone(),
+            idle_secs: 60,
+            sessions_dir: dir.path().join("sessions"),
+            opener: Some(Arc::new(move |_global: &GlobalOptions| {
+                Ok(OpenedWarmTarget {
+                    device_id: "emulator-5554".to_string(),
+                    platform: TargetPlatform::Android,
+                    endpoint_key: None,
+                    backend: BoxedWarmBackend::new(FocusReportingWarmPhone {
+                        inner: FakeWarmPhone {
+                            actions: Arc::clone(&actions_c),
+                            screen_reads: Arc::new(AtomicUsize::new(0)),
+                        },
+                        focus,
+                    }),
+                })
+            })),
+            resolver: Some(Arc::new(|_global: &GlobalOptions| {
+                Ok((TargetPlatform::Android, "emulator-5554".to_string(), None))
+            })),
+        })
+        .expect("start warm daemon");
+
+        let sock_str = sock_path.to_string_lossy().into_owned();
+        let run_cli = |args: &[&str]| {
+            let mut full: Vec<String> = vec!["--daemon-sock".into(), sock_str.clone()];
+            full.extend(args.iter().map(|a| (*a).to_string()));
+            let parsed = parse_args(&full).expect("parse args");
+            dispatch_command(&parsed.global, &parsed.command)
+        };
+
+        let mut type_args = vec!["type", "6", "--text", "Search", "--clear"];
+        type_args.extend_from_slice(extra_args);
+        let result = run_cli(&type_args);
+
+        let _ = run_cli(&["daemon", "stop"]);
+        handle.wait_for_exit().expect("daemon exited");
+        let taken = actions.lock().expect("actions lock").clone();
+        (result, taken)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_type_fails_and_types_nothing_when_input_focus_stays_on_another_field() {
+        // The field that kept focus was scrolled off the top of the screen.
+        let off_screen = TapFocus::Kept(Some([335, 227, 165, -741]));
+        let (result, actions) = type_through_daemon_with_focus_report(off_screen, &[]);
+        let err = result.expect_err("type must not report ok");
+        assert_eq!(err.code, "not_focused");
+        assert!(
+            err.message.contains("a field that is off screen kept it")
+                && err.message.contains("nothing was typed or cleared"),
+            "{}",
+            err.message
+        );
+        assert!(err.hint.as_deref().is_some_and(|h| h.contains("again")));
+        // No clear and no text went to the field that kept focus.
+        assert_eq!(actions, vec!["tap_text_field:440,310:humanize=false"]);
+
+        let visible = TapFocus::Kept(Some([40, 900, 800, 100]));
+        let (result, actions) = type_through_daemon_with_focus_report(visible, &["--humanize"]);
+        let err = result.expect_err("type must not report ok");
+        assert_eq!(err.code, "not_focused");
+        assert!(
+            err.message
+                .contains("the field at [40, 900, 800, 100] kept it"),
+            "{}",
+            err.message
+        );
+        assert_eq!(actions, vec!["tap_text_field:440,310:humanize=true"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_type_types_after_one_tap_when_input_focus_followed() {
+        for focus in [TapFocus::Taken, TapFocus::Unknown] {
+            let (result, actions) = type_through_daemon_with_focus_report(focus, &[]);
+            let out = result.expect("type succeeds");
+            assert!(out.text.starts_with("ok: typed into"), "{}", out.text);
+            assert_eq!(
+                actions,
+                vec!["tap_text_field:440,310:humanize=false", "type:6:clear=true"],
+                "{focus:?}"
+            );
+        }
+    }
+
     /// Snapshots a [`ShiftingWarmPhone`] through the daemon, optionally moves its button, then runs
     /// `tap_args` as a separate CLI command. Returns the tap result and the actions the phone got.
     #[cfg(unix)]

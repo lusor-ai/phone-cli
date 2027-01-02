@@ -33,7 +33,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 
 use lusor_drivers::interact::{
     Frame, InteractBackend, InteractElement, InteractEngine, Point, RawScreen, Selector,
-    SnapshotScreen, Target,
+    SnapshotScreen, TapFocus, Target,
 };
 use lusor_drivers::uiautomator::ScreenSize;
 use lusor_format::Platform;
@@ -223,6 +223,10 @@ impl InteractBackend for BoxedWarmBackend {
 
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.inner.tap(point)
+    }
+
+    fn tap_text_field(&mut self, point: Point, humanize: bool) -> Result<Option<TapFocus>, String> {
+        self.inner.tap_text_field(point, humanize)
     }
 
     fn tap_with_hold(&mut self, point: Point, hold_ms: u32) -> Result<bool, String> {
