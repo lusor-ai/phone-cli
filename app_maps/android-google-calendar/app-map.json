@@ -1,0 +1,470 @@
+{
+  "schemaVersion": 1,
+  "app": "com.google.android.calendar",
+  "platform": "android",
+  "sanitized": true,
+  "screens": [
+    {
+      "key": "k0eb26e0f461efcaca583bb256c877dbb",
+      "app": "com.google.android.calendar",
+      "title": "January",
+      "layout": "chrome:v1|h=action_tasks,action_today,close,date_picker_button,search,selected_account_disc|a=btn:add_an_event,btn:review_members",
+      "controls": [
+        "Show Calendar List and Settings drawer",
+        "January",
+        "Search",
+        "Jump to Today",
+        "Open Tasks",
+        "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…",
+        "Shared calendar created for your family",
+        "Close banner",
+        "Add an event",
+        "Review members",
+        "Sunday 27 December: 0 items",
+        "Monday 28 December: 0 items",
+        "Tuesday 29 December: 0 items",
+        "Wednesday 30 December: 0 items",
+        "Thursday 31 December: 0 items",
+        "Friday 01 January: 2 items",
+        "Saturday 02 January: 0 items",
+        "Sunday 03 January: 0 items",
+        "Monday 04 January: 0 items",
+        "Tuesday 05 January: 0 items",
+        "Wednesday 06 January: 0 items",
+        "Thursday 07 January: 0 items",
+        "Friday 08 January: 0 items",
+        "Saturday 09 January: 0 items",
+        "Sunday 10 January: 0 items",
+        "Monday 11 January: 0 items",
+        "Tuesday 12 January: 0 items",
+        "Wednesday 13 January: 0 items",
+        "Thursday 14 January: 1 item",
+        "Friday 15 January: 2 items",
+        "Saturday 16 January: 0 items",
+        "Sunday 17 January: 0 items",
+        "Monday 18 January: 0 items",
+        "Tuesday 19 January: 0 items",
+        "Wednesday 20 January: 0 items",
+        "Thursday 21 January: 0 items",
+        "Friday 22 January: 0 items",
+        "Saturday 23 January: 0 items",
+        "Sunday 24 January: 0 items",
+        "Monday 25 January: 0 items"
+      ]
+    },
+    {
+      "key": "kcbcf47e52bcc6e94ad23cb65945a53a0",
+      "app": "com.google.android.calendar",
+      "title": "January",
+      "layout": "chrome:v1|h=action_tasks,action_today,close,date_picker_button,search,selected_account_disc",
+      "controls": [
+        "Show Calendar List and Settings drawer",
+        "January",
+        "Search",
+        "Jump to Today",
+        "Open Tasks",
+        "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…",
+        "Shared calendar created for your family",
+        "Close banner",
+        "Add an event",
+        "Review members",
+        "Sunday 27 December: 0 items",
+        "Monday 28 December: 0 items",
+        "Tuesday 29 December: 0 items",
+        "Wednesday 30 December: 0 items",
+        "Thursday 31 December: 0 items",
+        "Friday 01 January: 2 items",
+        "Saturday 02 January: 0 items",
+        "Sunday 03 January: 0 items",
+        "Monday 04 January: 0 items",
+        "Tuesday 05 January: 0 items",
+        "Wednesday 06 January: 0 items",
+        "Thursday 07 January: 0 items",
+        "Friday 08 January: 0 items",
+        "Saturday 09 January: 0 items",
+        "Sunday 10 January: 0 items",
+        "Monday 11 January: 0 items",
+        "Tuesday 12 January: 0 items",
+        "Wednesday 13 January: 0 items",
+        "Thursday 14 January: 1 item",
+        "Friday 15 January: 2 items",
+        "Saturday 16 January: 0 items",
+        "Sunday 17 January: 0 items",
+        "Monday 18 January: 0 items",
+        "Tuesday 19 January: 0 items",
+        "Wednesday 20 January: 0 items",
+        "Thursday 21 January: 0 items",
+        "Friday 22 January: 0 items",
+        "Saturday 23 January: 0 items",
+        "Sunday 24 January: 0 items",
+        "Monday 25 January: 0 items"
+      ]
+    },
+    {
+      "key": "kec1770ba24bec4f9713c012d24eac0c2",
+      "app": "com.google.android.calendar",
+      "title": "January",
+      "layout": "chrome:v1|h=action_tasks,action_today,date_picker_button,month_chip,search,selected_account_disc|a=btn:add_an_event,btn:close_banner,btn:review_members",
+      "controls": [
+        "Show Calendar List and Settings drawer",
+        "January",
+        "Search",
+        "Jump to Today",
+        "Open Tasks",
+        "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…",
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Shared calendar created for your family",
+        "Close banner",
+        "Add an event",
+        "Review members",
+        "Sunday 27 December: 0 items",
+        "Monday 28 December: 0 items",
+        "Tuesday 29 December: 0 items",
+        "Wednesday 30 December: 0 items",
+        "Thursday 31 December: 0 items",
+        "Friday 01 January: 2 items",
+        "Saturday 02 January: 0 items",
+        "Sunday 03 January: 0 items",
+        "Monday 04 January: 0 items",
+        "Tuesday 05 January: 0 items",
+        "Wednesday 06 January: 0 items",
+        "Thursday 07 January: 0 items",
+        "Friday 08 January: 0 items",
+        "Saturday 09 January: 0 items",
+        "Sunday 10 January: 0 items",
+        "Monday 11 January: 0 items",
+        "Tuesday 12 January: 0 items",
+        "Wednesday 13 January: 0 items",
+        "Thursday 14 January: 1 item",
+        "Friday 15 January: 2 items",
+        "Saturday 16 January: 0 items",
+        "Sunday 17 January: 0 items",
+        "Monday 18 January: 0 items",
+        "Tuesday 19 January: 0 items"
+      ]
+    },
+    {
+      "key": "kcf45cf5d22f1900a703d6915f164fdb6",
+      "app": "com.google.android.calendar",
+      "title": "",
+      "layout": "chrome:v1|h=back,search",
+      "controls": [
+        "Back",
+        "Search"
+      ]
+    },
+    {
+      "key": "k15b4a78228b89eb57e382daab420a954",
+      "app": "com.google.android.calendar",
+      "title": "Tasks",
+      "layout": "chrome:v1|h=close,selected_account_disc",
+      "controls": [
+        "Close",
+        "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…",
+        "Starred",
+        "My Tasks",
+        "New list",
+        "Change sort order",
+        "Create new task"
+      ]
+    },
+    {
+      "key": "k96688535f01941aaa1942558f601e217",
+      "app": "com.google.android.calendar",
+      "title": "",
+      "layout": "chrome:v1|empty",
+      "controls": [
+        "Close",
+        "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…",
+        "Starred",
+        "My Tasks",
+        "New list",
+        "Change sort order",
+        "Create new task"
+      ]
+    },
+    {
+      "key": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "title": "January",
+      "layout": "chrome:v1|h=action_tasks,action_today,date_picker_button,search,selected_account_disc",
+      "controls": [
+        "Show Calendar List and Settings drawer",
+        "January",
+        "Search",
+        "Jump to Today",
+        "Open Tasks",
+        "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…",
+        "Sunday 27 December: 0 items",
+        "Monday 28 December: 0 items",
+        "Tuesday 29 December: 0 items",
+        "Wednesday 30 December: 0 items",
+        "Thursday 31 December: 0 items",
+        "Friday 01 January: 2 items",
+        "Saturday 02 January: 0 items",
+        "Sunday 03 January: 0 items",
+        "Monday 04 January: 0 items",
+        "Tuesday 05 January: 0 items",
+        "Wednesday 06 January: 0 items",
+        "Thursday 07 January: 0 items",
+        "Friday 08 January: 0 items",
+        "Saturday 09 January: 0 items",
+        "Sunday 10 January: 0 items",
+        "Monday 11 January: 0 items",
+        "Tuesday 12 January: 0 items",
+        "Wednesday 13 January: 0 items",
+        "Thursday 14 January: 1 item",
+        "Friday 15 January: 2 items",
+        "Saturday 16 January: 0 items",
+        "Sunday 17 January: 0 items",
+        "Monday 18 January: 0 items",
+        "Tuesday 19 January: 0 items",
+        "Wednesday 20 January: 0 items",
+        "Thursday 21 January: 0 items",
+        "Friday 22 January: 0 items",
+        "Saturday 23 January: 0 items",
+        "Sunday 24 January: 0 items",
+        "Monday 25 January: 0 items",
+        "Tuesday 26 January: 1 item",
+        "Wednesday 27 January: 0 items",
+        "Thursday 28 January: 0 items",
+        "Friday 29 January: 0 items"
+      ]
+    },
+    {
+      "key": "k459d3b8dc865c75d34e6c4583b6f380a",
+      "app": "com.google.android.calendar",
+      "title": "Dec 2026",
+      "layout": "chrome:v1|h=action_tasks,action_today,back,date_picker_button,search,selected_account_disc",
+      "controls": [
+        "Back",
+        "Dec 2026",
+        "Search",
+        "Jump to Today",
+        "Open Tasks",
+        "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…",
+        "Sunday 27 December 2026",
+        "New event: 27 December 2026",
+        "Creation menu",
+        "Add title",
+        "Cancel",
+        "Expand event sheet",
+        "Save",
+        "Event",
+        "Task",
+        "Birthday",
+        "Tuesday 01 December 2026: 0 items",
+        "Wednesday 02 December 2026: 0 items",
+        "Thursday 03 December 2026: 0 items",
+        "Friday 04 December 2026: 0 items",
+        "Saturday 05 December 2026: 0 items",
+        "Sunday 06 December 2026: 0 items",
+        "Monday 07 December 2026: 0 items",
+        "Tuesday 08 December 2026: 0 items",
+        "Wednesday 09 December 2026: 0 items",
+        "Thursday 10 December 2026: 0 items",
+        "Friday 11 December 2026: 0 items",
+        "Saturday 12 December 2026: 0 items",
+        "Sunday 13 December 2026: 0 items",
+        "Monday 14 December 2026: 0 items",
+        "Tuesday 15 December 2026: 0 items",
+        "Wednesday 16 December 2026: 0 items",
+        "Thursday 17 December 2026: 0 items",
+        "Friday 18 December 2026: 0 items",
+        "Saturday 19 December 2026: 0 items",
+        "Sunday 20 December 2026: 0 items",
+        "Monday 21 December 2026: 0 items",
+        "Tuesday 22 December 2026: 0 items",
+        "Wednesday 23 December 2026: 1 item",
+        "Thursday 24 December 2026: 1 item"
+      ]
+    },
+    {
+      "key": "kfeaf99dc578e53176954844308b11a55",
+      "app": "com.google.android.calendar",
+      "title": "",
+      "layout": "chrome:v1|h=close,header_image,info_action_edit,more",
+      "controls": [
+        "Close",
+        "More options",
+        "Edit",
+        "(No title)",
+        "Friday, 1 Jan • 9:30 – 10:30 pm",
+        "Calendar Notifications 30 minutes before",
+        "Calendar Name My calendar [redacted-email]"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "k0eb26e0f461efcaca583bb256c877dbb",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Show Calendar List and Settings drawer"
+      },
+      "to": "kcbcf47e52bcc6e94ad23cb65945a53a0",
+      "count": 1
+    },
+    {
+      "from": "k0eb26e0f461efcaca583bb256c877dbb",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "January"
+      },
+      "to": "kec1770ba24bec4f9713c012d24eac0c2",
+      "count": 1
+    },
+    {
+      "from": "k0eb26e0f461efcaca583bb256c877dbb",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Search"
+      },
+      "to": "kcf45cf5d22f1900a703d6915f164fdb6",
+      "count": 1
+    },
+    {
+      "from": "k0eb26e0f461efcaca583bb256c877dbb",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Open Tasks"
+      },
+      "to": "k15b4a78228b89eb57e382daab420a954",
+      "count": 1
+    },
+    {
+      "from": "k0eb26e0f461efcaca583bb256c877dbb",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Signed in as [redacted-name] [redacted-email] Google membership. Account and s…"
+      },
+      "to": "k96688535f01941aaa1942558f601e217",
+      "count": 1
+    },
+    {
+      "from": "k0eb26e0f461efcaca583bb256c877dbb",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Close banner"
+      },
+      "to": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "count": 1
+    },
+    {
+      "from": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Sunday 27 December: 0 items"
+      },
+      "to": "k459d3b8dc865c75d34e6c4583b6f380a",
+      "count": 1
+    },
+    {
+      "from": "k459d3b8dc865c75d34e6c4583b6f380a",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Search"
+      },
+      "to": "kcf45cf5d22f1900a703d6915f164fdb6",
+      "count": 1
+    },
+    {
+      "from": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Monday 28 December: 0 items"
+      },
+      "to": "k459d3b8dc865c75d34e6c4583b6f380a",
+      "count": 1
+    },
+    {
+      "from": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Tuesday 29 December: 0 items"
+      },
+      "to": "k459d3b8dc865c75d34e6c4583b6f380a",
+      "count": 1
+    },
+    {
+      "from": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Wednesday 30 December: 0 items"
+      },
+      "to": "k459d3b8dc865c75d34e6c4583b6f380a",
+      "count": 1
+    },
+    {
+      "from": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Thursday 31 December: 0 items"
+      },
+      "to": "k459d3b8dc865c75d34e6c4583b6f380a",
+      "count": 1
+    },
+    {
+      "from": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "New Year's Day, All day: , [redacted-email], Holidays in India"
+      },
+      "to": "k96688535f01941aaa1942558f601e217",
+      "count": 1
+    },
+    {
+      "from": "k42eb63d47f6e942cc8ffb816bef1641f",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "(No title), 9:30 pm – 10:30 pm, [redacted-email]"
+      },
+      "to": "kfeaf99dc578e53176954844308b11a55",
+      "count": 1
+    },
+    {
+      "from": "k96688535f01941aaa1942558f601e217",
+      "app": "com.google.android.calendar",
+      "action": {
+        "verb": "tap",
+        "kind": "label",
+        "value": "Close"
+      },
+      "to": "k15b4a78228b89eb57e382daab420a954",
+      "count": 1
+    }
+  ]
+}
