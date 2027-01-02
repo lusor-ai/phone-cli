@@ -3285,8 +3285,8 @@ fn execute_op_on_warm_session(
                     out.json["x"].as_i64().and_then(|v| i32::try_from(v).ok()),
                     out.json["y"].as_i64().and_then(|v| i32::try_from(v).ok()),
                 ) {
-                    let label = out
-                        .text
+                    let first_line = out.text.lines().next().unwrap_or("");
+                    let label = first_line
                         .strip_prefix("ok: tapped ")
                         .map_or_else(|| format!("tap ({x}, {y})"), |rest| format!("tap {rest}"));
                     let event = LiveActionEvent::tap("daemon", label, Point { x, y }, screen);

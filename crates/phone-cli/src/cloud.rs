@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lusor_drivers::interact::{
-    Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point, RawScreen,
-    SnapshotScreen, StaleRefError, Target,
+    resolve_element_tap_point, Frame, InteractBackend, InteractElement, InteractEngine,
+    InteractError, Point, RawScreen, SnapshotScreen, StaleRefError, Target,
 };
 use lusor_drivers::uiautomator::ScreenSize;
 use lusor_format::Platform;
@@ -1371,7 +1371,8 @@ impl InteractBackend for CloudInteractBackend {
                 local_ref,
                 CloudSnapshotEntry {
                     server_ref,
-                    center: el.frame_center(screen.size),
+                    center: resolve_element_tap_point(&screen.elements, screen.size, idx)
+                        .map(|resolved| resolved.point),
                 },
             );
         }
