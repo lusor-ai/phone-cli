@@ -12,7 +12,7 @@ const RAW_VERSION_OVERRIDE =
   process.env.PHONE_CLI_VERSION && process.env.PHONE_CLI_VERSION.trim();
 const RAW_BASE_URL_OVERRIDE =
   process.env.PHONE_CLI_BASE_URL && process.env.PHONE_CLI_BASE_URL.trim();
-const DEFAULT_BINARY_VERSION = "0.7.10";
+const DEFAULT_BINARY_VERSION = "0.7.11";
 const VERSION = RAW_VERSION_OVERRIDE || DEFAULT_BINARY_VERSION;
 const REPO_BASE =
   RAW_BASE_URL_OVERRIDE ||
@@ -192,7 +192,7 @@ function findLocalBinary(binName) {
     if (!fileExists(override)) {
       throw new Error(`PHONE_CLI_BIN does not point to an existing file: ${override}`);
     }
-    return override;
+    return path.basename(override) === override ? path.resolve(override) : override;
   }
 
   const pkgDir = path.resolve(__dirname, "..");
@@ -686,14 +686,27 @@ async function ensureDownloadedBinary(target) {
     if (!extractedBin) {
       throw new Error(`Archive ${archiveName} did not contain ${target.bin}`);
     }
-    installOptionalAndroidDex(tmpDir, cacheRoot);
-    if (process.platform !== "win32") {
-      fs.chmodSync(extractedBin, 0o755);
+    try {
+      installOptionalAndroidDex(tmpDir, cacheRoot);
+      if (process.platform !== "win32") {
+        fs.chmodSync(extractedBin, 0o755);
+      }
+      fs.renameSync(extractedBin, cachedBin);
+    } catch (err) {
+      // Windows cannot replace a running executable or a locked file. If another
+      // launcher finished installing while this one was downloading, use that copy.
+      if (!fileExists(cachedBin)) {
+        throw err;
+      }
     }
-    fs.renameSync(extractedBin, cachedBin);
     return cachedBin;
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Windows antivirus can briefly lock a newly extracted file. A leftover
+      // temporary directory must not fail the launch or hide the original error.
+    }
   }
 }
 

@@ -4,7 +4,7 @@
 
 ## Get Started
 
-- [phone-cli](https://docs.phone-cli.dev/index.md): Overview of phone-cli (v0.7.10), zero-LLM-key local control for iPhone (iOS 27+ zero-Xcode, embedded Linux usbmuxd), Android (adb, serverless Direct ADB, resident Helper DEX), and Tier 3 native macOS desktop (--platform macos via AXUIElement, CGEvent, and screencapture), warm local daemon, single-driver TTL leases (phone claim, phone release, and phone lease), agent-silent non-TTY/CI/JSON output hygiene, one-paste Copy setup prompt and drop-in AGENTS.md snippet, opt-in local hybrid vision and Set-of-Mark overlays, optional --cloud, MIT license, and upstream idevice and jktcp credits.
+- [phone-cli](https://docs.phone-cli.dev/index.md): Overview of phone-cli (v0.7.11), zero-LLM-key local control for iPhone (iOS 27+ zero-Xcode, embedded Linux usbmuxd), Android (adb, serverless Direct ADB, resident Helper DEX), and Tier 3 native macOS desktop (--platform macos via AXUIElement, CGEvent, and screencapture), warm local daemon, single-driver TTL leases (phone claim, phone release, and phone lease), agent-silent non-TTY/CI/JSON output hygiene, one-paste Copy setup prompt and drop-in AGENTS.md snippet, opt-in local hybrid vision and Set-of-Mark overlays, optional --cloud, MIT license, and upstream idevice and jktcp credits.
 - [Quickstart](https://docs.phone-cli.dev/quickstart.md): Install phone-cli with npm or Rust source builds, verify your phone with phone doctor and phone devices, capture phone snapshot -i, and run tap, type, open, and screenshot commands.
 
 ## Platforms
@@ -14,7 +14,7 @@
 
 ## Commands
 
-- [Command reference](https://docs.phone-cli.dev/commands/reference.md): Complete CLI reference for phone-cli covering global options (including --platform ios|android|macos), all 28 flat commands in v0.7.10 (core control, swipe-catch, no-thanks, read, browser, map, walk, live, record, watch, wda, setup vision, android pair, skill, claim, release, lease, daemon, and mcp), --format <compact|markdown|json>, --read <tree|hybrid>, --som, --diff, selectors, and key names.
+- [Command reference](https://docs.phone-cli.dev/commands/reference.md): Complete CLI reference for phone-cli covering global options (including --platform ios|android|macos), all 28 flat commands in v0.7.11 (core control, swipe-catch, no-thanks, read, browser, map, walk, live, record, watch, wda, setup vision, android pair, skill, claim, release, lease, daemon, and mcp), --format <compact|markdown|json>, --read <tree|hybrid>, --som, --diff, selectors, and key names.
 - [Browser and CDP](https://docs.phone-cli.dev/commands/browser.md): Inspect Android Chrome and WebViews over CDP and iOS 27+ Safari and WebViews via phone browser (with phone cdp alias), phone browser call, and loopback WebKit Inspector WebSocket bridging (--protocol <webkit|cdp> and --cdp-compat).
 
 ## Agents & Cloud

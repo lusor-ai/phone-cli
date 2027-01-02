@@ -40,7 +40,7 @@ use lusor_drivers::adb::{
     validate_open_url, validate_package_name, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
     FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
     ANDROID_SCREEN_STATE_COMMAND, ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND,
-    ASCII_CLIPBOARD_PASTE_MIN_CHARS, CLEAR_FALLBACK_DEL_COUNT,
+    ASCII_CLIPBOARD_PASTE_MIN_CHARS, CLEAR_FALLBACK_DEL_COUNT, MOVE_CARET_TO_END_SH,
 };
 use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -153,6 +153,8 @@ const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PAIR_TIMEOUT: Duration = Duration::from_secs(15);
 const USB_HANDSHAKE_RETRY_SETTLE: Duration = Duration::from_millis(75);
+const USB_SERIAL_NOT_FOUND_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(250), Duration::from_millis(500)];
 const UI_DUMP_COMMAND: &str = "rm -f /sdcard/window_dump.xml; uiautomator dump /sdcard/window_dump.xml && cat /sdcard/window_dump.xml";
 const UI_DUMP_NULL_ROOT_MESSAGE: &str = "null root node returned by UiTestAutomationBridge";
 const UI_DUMP_NULL_ROOT_RETRIES: usize = 2;
@@ -2711,6 +2713,37 @@ where
     }
 }
 
+fn select_usb_adb_candidate_with_retry<C, O, E, L, F>(
+    requested_serial: Option<&str>,
+    retry_delays: &[Duration],
+    mut list_candidates: L,
+    mut verify_empty_interface: F,
+) -> Result<UsbSelectionOutcome<C, O, E>, DirectAdbError>
+where
+    C: UsbAdbCandidate,
+    L: FnMut() -> Result<Vec<C>, DirectAdbError>,
+    F: FnMut(&C) -> UsbOpenVerify<O, E>,
+{
+    let mut attempt = 0usize;
+    loop {
+        let candidates = list_candidates()?;
+        let outcome =
+            select_usb_adb_candidate(candidates, requested_serial, &mut verify_empty_interface);
+        if requested_serial.is_some()
+            && matches!(outcome, UsbSelectionOutcome::NotFound)
+            && attempt < retry_delays.len()
+        {
+            let delay = retry_delays[attempt];
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            attempt += 1;
+            continue;
+        }
+        return Ok(outcome);
+    }
+}
+
 type PreopenedUsbAdb = (UsbDevice, (u8, u8, u8, usize));
 
 fn open_and_verify_adb_endpoints(
@@ -2731,6 +2764,23 @@ fn open_and_verify_adb_endpoints(
 ///
 /// Returns [`DirectAdbError::Usb`] if OS USB enumeration itself fails.
 pub fn list_usb_devices() -> Result<Vec<DirectUsbAdbDevice>, DirectAdbError> {
+    list_usb_devices_inner(true)
+}
+
+/// Enumerates connected USB Android devices without opening each device handle to inspect
+/// bulk endpoints, avoiding redundant `WinUSB` open/close churn right before `connect_usb`.
+///
+/// # Errors
+///
+/// Returns [`DirectAdbError::Usb`] if OS USB enumeration itself fails.
+pub(crate) fn list_usb_devices_without_endpoint_probe(
+) -> Result<Vec<DirectUsbAdbDevice>, DirectAdbError> {
+    list_usb_devices_inner(false)
+}
+
+fn list_usb_devices_inner(
+    probe_endpoints: bool,
+) -> Result<Vec<DirectUsbAdbDevice>, DirectAdbError> {
     let devices = nusb::list_devices()
         .wait()
         .map_err(|err| DirectAdbError::Usb(format!("USB enumeration failed: {err}")))?;
@@ -2741,7 +2791,7 @@ pub fn list_usb_devices() -> Result<Vec<DirectUsbAdbDevice>, DirectAdbError> {
         }
         let serial = usb_device_serial_with_fetch(&info);
 
-        let (interface_number, bulk_in, bulk_out, max_packet_size) =
+        let (interface_number, bulk_in, bulk_out, max_packet_size) = if probe_endpoints {
             if let Ok(opened) = info.open().wait() {
                 find_adb_usb_endpoints(&opened).unwrap_or((0, 0, 0, 512))
             } else {
@@ -2750,7 +2800,14 @@ pub fn list_usb_devices() -> Result<Vec<DirectUsbAdbDevice>, DirectAdbError> {
                     .find(|i| is_adb_usb_triple(i.class(), i.subclass(), i.protocol()))
                     .map_or(0, nusb::InterfaceInfo::interface_number);
                 (intf_num, 0, 0, 512)
-            };
+            }
+        } else {
+            let intf_num = info
+                .interfaces()
+                .find(|i| is_adb_usb_triple(i.class(), i.subclass(), i.protocol()))
+                .map_or(0, nusb::InterfaceInfo::interface_number);
+            (intf_num, 0, 0, 512)
+        };
 
         found.push(DirectUsbAdbDevice {
             serial,
@@ -2867,16 +2924,19 @@ impl UsbAdbTransport {
     /// Returns [`DirectAdbError::DeviceNotFound`] or [`DirectAdbError::Usb`] when no matching
     /// device exists or the interface cannot be claimed.
     pub fn open(serial: Option<&str>, timeout: Duration) -> Result<Self, DirectAdbError> {
-        let devices: Vec<nusb::DeviceInfo> = nusb::list_devices()
-            .wait()
-            .map_err(|err| DirectAdbError::Usb(format!("USB enumeration failed: {err}")))?
-            .collect();
-
-        let (resolved_serial, info, preopened) = match select_usb_adb_candidate(
-            devices,
+        let selection = select_usb_adb_candidate_with_retry(
             serial,
+            &USB_SERIAL_NOT_FOUND_RETRY_DELAYS,
+            || {
+                Ok(nusb::list_devices()
+                    .wait()
+                    .map_err(|err| DirectAdbError::Usb(format!("USB enumeration failed: {err}")))?
+                    .collect())
+            },
             open_and_verify_adb_endpoints,
-        ) {
+        )?;
+
+        let (resolved_serial, info, preopened) = match selection {
             UsbSelectionOutcome::Matched {
                 candidate,
                 serial,
@@ -4953,6 +5013,16 @@ impl DirectAdbSession {
         let raw = self.shell(UI_DUMP_COMMAND).ok()?;
         let xml = extract_ui_xml(&raw)?;
         focused_edit_text_len(xml)
+    }
+
+    /// Moves the caret to the end of the focused field with [`MOVE_CARET_TO_END_SH`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] on shell failure.
+    pub fn move_caret_to_end(&mut self) -> Result<(), DirectAdbError> {
+        self.shell_checked(MOVE_CARET_TO_END_SH, "shell input move caret to end")?;
+        Ok(())
     }
 
     /// Types text into the currently focused Android field.
@@ -8575,6 +8645,120 @@ mod tests {
                 |_| -> UsbOpenVerify<(), ()> { UsbOpenVerify::NotAdb },
             ),
             UsbSelectionOutcome::NotFound
+        ));
+    }
+
+    #[test]
+    fn usb_candidate_selection_retries_explicit_serial_not_found_and_recovers() {
+        let mut attempts = 0usize;
+        let delays = [Duration::ZERO, Duration::ZERO];
+        let outcome = select_usb_adb_candidate_with_retry(
+            Some("VIVO123456"),
+            &delays,
+            || {
+                attempts += 1;
+                match attempts {
+                    1 => Ok(vec![MockUsbCandidate::adb(
+                        "transient-no-serial",
+                        None,
+                        None,
+                    )]),
+                    2 => Ok(Vec::new()),
+                    _ => Ok(vec![MockUsbCandidate::adb(
+                        "vivo-recovered",
+                        None,
+                        Some("VIVO123456"),
+                    )]),
+                }
+            },
+            |_| -> UsbOpenVerify<(), ()> { UsbOpenVerify::NotAdb },
+        )
+        .expect("retry succeeds");
+
+        assert_eq!(attempts, 3);
+        match outcome {
+            UsbSelectionOutcome::Matched {
+                candidate,
+                serial,
+                preopened: None,
+            } => {
+                assert_eq!(candidate.id, "vivo-recovered");
+                assert_eq!(serial, "VIVO123456");
+            }
+            _ => panic!("expected recovered USB candidate"),
+        }
+    }
+
+    #[test]
+    fn usb_candidate_selection_caps_explicit_serial_not_found_retries() {
+        let mut attempts = 0usize;
+        let delays = [Duration::ZERO, Duration::ZERO];
+        let outcome = select_usb_adb_candidate_with_retry(
+            Some("MISSING_SERIAL"),
+            &delays,
+            || {
+                attempts += 1;
+                Ok(vec![MockUsbCandidate::adb("other", Some("OTHER"), None)])
+            },
+            |_| -> UsbOpenVerify<(), ()> { UsbOpenVerify::NotAdb },
+        )
+        .expect("bounded retry finishes");
+
+        assert_eq!(attempts, 3);
+        assert!(matches!(outcome, UsbSelectionOutcome::NotFound));
+    }
+
+    #[test]
+    fn usb_candidate_selection_skips_not_found_retry_for_none_serial_or_terminal_outcomes() {
+        let delays = [Duration::ZERO, Duration::ZERO];
+
+        let mut none_attempts = 0usize;
+        let none_outcome = select_usb_adb_candidate_with_retry(
+            None,
+            &delays,
+            || {
+                none_attempts += 1;
+                Ok(Vec::<MockUsbCandidate>::new())
+            },
+            |_| -> UsbOpenVerify<(), ()> { UsbOpenVerify::NotAdb },
+        )
+        .expect("none serial returns NotFound immediately");
+        assert_eq!(none_attempts, 1);
+        assert!(matches!(none_outcome, UsbSelectionOutcome::NotFound));
+
+        let mut err_attempts = 0usize;
+        let enum_err = select_usb_adb_candidate_with_retry(
+            Some("VIVO123456"),
+            &delays,
+            || -> Result<Vec<MockUsbCandidate>, DirectAdbError> {
+                err_attempts += 1;
+                Err(DirectAdbError::Usb("enumeration failed".to_string()))
+            },
+            |_| -> UsbOpenVerify<(), ()> { UsbOpenVerify::NotAdb },
+        );
+        assert_eq!(err_attempts, 1);
+        assert!(enum_err.is_err());
+
+        let mut open_err_attempts = 0usize;
+        let open_err_outcome = select_usb_adb_candidate_with_retry(
+            Some("VIVO123456"),
+            &delays,
+            || {
+                open_err_attempts += 1;
+                Ok(vec![MockUsbCandidate::empty_interfaces(
+                    "vivo-empty",
+                    0x00,
+                    Some("VIVO123456"),
+                    None,
+                )])
+            },
+            |_| -> UsbOpenVerify<(), &'static str> { UsbOpenVerify::OpenError("access denied") },
+        )
+        .expect("OpenError returns without NotFound retry");
+        assert_eq!(open_err_attempts, 1);
+        assert!(matches!(
+            open_err_outcome,
+            UsbSelectionOutcome::OpenError { .. }
         ));
     }
 

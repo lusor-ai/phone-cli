@@ -6,9 +6,16 @@
 //! guaranteed child reaping.
 
 use std::collections::HashSet;
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Read;
+#[cfg(any(windows, test))]
+use std::net::SocketAddr;
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,7 +25,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::interact::Frame;
-use crate::uiautomator::{has_active_window, parse_uiautomator_hierarchy, ScreenSize};
+use crate::uiautomator::{
+    active_split_pane, has_active_window, parse_uiautomator_hierarchy, ScreenSize,
+};
 
 const START_ADB_HINT: &str = "Start the adb server (adb start-server) and reconnect your Android phone over Wi-Fi (adb connect or Wireless Debugging), USB, or an Android Emulator.";
 const DEFAULT_ADB_TIMEOUT: Duration = Duration::from_secs(20);
@@ -31,9 +40,9 @@ const FORM_FACTOR_PROBE_CMD: &str = r#"echo "ch=$(getprop ro.build.characteristi
 /// Fixed `adb shell` command that reads the current resumed Android activity.
 pub const ANDROID_FOREGROUND_COMMAND: &str =
     "dumpsys activity activities | grep -m1 -E 'topResumedActivity=|mResumedActivity:'";
-/// Fixed `adb shell` command that reads the current size of each logical Android display.
+/// Fixed `adb shell` command that reads display sizes and split/multi-window task modes.
 pub const ANDROID_DISPLAY_SIZE_COMMAND: &str =
-    "dumpsys window displays | grep -E 'mDisplayId=|cur='";
+    "dumpsys window displays | grep -E 'mDisplayId=|cur=|mode=(multi-window|split-screen-)'";
 /// Fixed `adb shell` command that reads where the on-screen keyboard is on each Android display.
 pub const ANDROID_SOFT_KEYBOARD_COMMAND: &str =
     "dumpsys window displays | grep -E 'mDisplayId=|InsetsSource .*type=(ime|ITYPE_IME) '";
@@ -175,6 +184,11 @@ const KEYCODE_BACKSLASH: u32 = 73;
 const KEYCODE_SEMICOLON: u32 = 74;
 const KEYCODE_APOSTROPHE: u32 = 75;
 const KEYCODE_SLASH: u32 = 76;
+/// Shell line that moves the caret to the end of the focused field in one round trip.
+///
+/// Presses Ctrl+End on Android 13+ (API 33+). Older builds drop the Ctrl key, so they get
+/// `KEYCODE_MOVE_END`, which reaches the end of the current line.
+pub const MOVE_CARET_TO_END_SH: &str = "[ \"$(getprop ro.build.version.sdk)\" -ge 33 ] 2>/dev/null && input keycombination 113 123 || input keyevent 123";
 const KEYCODE_PASTE: u32 = 279;
 const ANDROID_KEYCOMBINATION_MIN_SDK: u32 = 33;
 
@@ -1336,6 +1350,35 @@ pub fn parse_current_display_size(stdout: &str) -> Option<ScreenSize> {
     None
 }
 
+// Use positive task-mode detection on display 0 so single-app, legacy, PiP,
+// freeform, and wm-size fallback swipes stay free of extra uiautomator dumps.
+fn may_have_split_panes(stdout: &str) -> bool {
+    let mut primary = true;
+    for line in stdout.lines() {
+        if let Some((_, id)) = line.split_once("mDisplayId=") {
+            let digits = id.bytes().take_while(u8::is_ascii_digit).count();
+            primary = &id[..digits] == "0";
+        }
+        if !primary {
+            continue;
+        }
+        let mut visible = false;
+        let mut split_mode = false;
+        for token in line.split_whitespace() {
+            let token = token.trim_matches(['{', '}']);
+            if token == "visible=true" {
+                visible = true;
+            } else if token == "mode=multi-window" || token.starts_with("mode=split-screen-") {
+                split_mode = true;
+            }
+        }
+        if visible && split_mode {
+            return true;
+        }
+    }
+    false
+}
+
 /// Parses whether a text field is connected to the keyboard from [`ANDROID_TEXT_INPUT_COMMAND`]
 /// output.
 ///
@@ -1562,14 +1605,21 @@ fn android_chord_keycode(key: &str) -> Option<u32> {
     Some(code)
 }
 
-/// Character count of the focused single-line `EditText` in a `UIAutomator` XML dump, or `None`
-/// when it cannot be trusted (no focused `EditText`, password field, or multi-line text).
+fn is_android_editable_class(class_name: &str) -> bool {
+    let simple = class_name.rsplit(['.', '$']).next().unwrap_or(class_name);
+    simple.ends_with("EditText")
+        || simple.ends_with("AutoCompleteTextView")
+        || simple.ends_with("SearchAutoComplete")
+}
+
+/// Character count of the focused single-line editable field in a `UIAutomator` XML dump, or
+/// `None` when it cannot be trusted (no focused editable field, password field, or multi-line text).
 #[must_use]
 pub fn focused_edit_text_len(xml: &str) -> Option<usize> {
     let node = parse_uiautomator_hierarchy(xml, None)
         .nodes
         .into_iter()
-        .find(|n| n.flags.focused && n.class_name == "android.widget.EditText")?;
+        .rfind(|n| n.flags.focused && is_android_editable_class(&n.class_name))?;
     if node.flags.password == Some(true) {
         return None;
     }
@@ -1993,6 +2043,37 @@ fn first_diagnostic_line(stdout: &str, stderr: &str, code: Option<i32>) -> Strin
 /// What `uiautomator dump` prints, with exit code 0, when the screen never stops changing.
 const IDLE_TIMEOUT: &str = "could not get idle state";
 
+static UI_DUMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_ui_dump_path() -> String {
+    let seq = UI_DUMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("/data/local/tmp/lusor-ui-{}-{seq}.xml", std::process::id())
+}
+
+fn is_idle_timeout(text: &str) -> bool {
+    text.to_ascii_lowercase().contains(IDLE_TIMEOUT)
+}
+
+fn has_dump_error(text: &str) -> bool {
+    has_android_shell_error(text)
+        || is_idle_timeout(text)
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "ERROR")
+}
+
+fn format_not_idle_error(detail: &str, fallback_not_idle: bool) -> String {
+    let base = format!(
+        "the screen did not go idle, so its UI tree could not be read; it may be animating (uiautomator: {IDLE_TIMEOUT})"
+    );
+    let trimmed = detail.trim();
+    if !fallback_not_idle && !trimmed.is_empty() && !is_idle_timeout(trimmed) {
+        format!("{base}; fallback: {trimmed}")
+    } else {
+        base
+    }
+}
+
 fn has_android_shell_error(output: &str) -> bool {
     output.contains("monkey aborted")
         || output.contains(IDLE_TIMEOUT)
@@ -2034,11 +2115,157 @@ fn read_bounded_pipe<R: Read>(mut reader: R) -> Vec<u8> {
 #[cfg(all(test, unix))]
 static STUB_ADB_EXEC_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+#[cfg(any(windows, test))]
+const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
+
+#[cfg(any(windows, test))]
+fn is_adb_executable_path(program: &OsStr) -> bool {
+    if let Some(raw) = program.to_str() {
+        let name = raw.rsplit(['\\', '/']).next().unwrap_or(raw);
+        let stem = match name.len().checked_sub(4) {
+            Some(prefix_len)
+                if name.is_char_boundary(prefix_len)
+                    && name[prefix_len..].eq_ignore_ascii_case(".exe") =>
+            {
+                &name[..prefix_len]
+            }
+            _ => name,
+        };
+        return stem.eq_ignore_ascii_case("adb");
+    }
+    Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("adb"))
+}
+
+#[cfg(any(windows, test))]
+fn local_adb_server_addr(port_env: Option<&str>, socket_env: Option<&str>) -> Option<SocketAddr> {
+    if let Some(raw_socket) = socket_env.map(str::trim).filter(|s| !s.is_empty()) {
+        let spec = raw_socket.strip_prefix("tcp:")?;
+        let (host, port_str) = spec.rsplit_once(':')?;
+        if !host.eq_ignore_ascii_case("127.0.0.1") && !host.eq_ignore_ascii_case("localhost") {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok().filter(|p| *p > 0)?;
+        return Some(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
+    let port = match port_env.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => raw.parse::<u16>().ok().filter(|p| *p > 0)?,
+        None => DEFAULT_ADB_SERVER_PORT,
+    };
+    Some(SocketAddr::from(([127, 0, 0, 1], port)))
+}
+
+#[cfg(any(windows, test))]
+fn should_prestart_adb_server<'a>(
+    program: &OsStr,
+    args: impl IntoIterator<Item = &'a OsStr>,
+) -> bool {
+    if !is_adb_executable_path(program) {
+        return false;
+    }
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if let Some(s) = arg.to_str() {
+            if matches!(s, "-H" | "-P" | "-L") {
+                return false;
+            }
+            if matches!(s, "-s" | "-t") {
+                skip_next = true;
+                continue;
+            }
+            if s.starts_with('-') {
+                continue;
+            }
+            return !matches!(s, "version" | "kill-server");
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(windows)]
+fn windows_powershell_path() -> std::path::PathBuf {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = Path::new(&root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    std::path::PathBuf::from("powershell.exe")
+}
+
+/// Starts the local `adb` daemon detached on Windows via `Start-Process` (`ShellExecuteExW`)
+/// before invoking `adb` directly. Rust's `std::process::Command` spawns children with
+/// `bInheritHandles = TRUE` on Windows, so letting `adb` auto-spawn `fork-server server`
+/// leaks the caller's stdout/stderr pipe handles into the long-lived daemon and hangs piped
+/// callers indefinitely even after this process exits.
+#[cfg(windows)]
+fn ensure_windows_adb_server(cmd: &Command) {
+    use std::net::TcpStream;
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const PROBE_TIMEOUT: Duration = Duration::from_millis(50);
+    const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+    if !should_prestart_adb_server(cmd.get_program(), cmd.get_args()) {
+        return;
+    }
+    let port_env = std::env::var("ANDROID_ADB_SERVER_PORT").ok();
+    let socket_env = std::env::var("ADB_SERVER_SOCKET")
+        .ok()
+        .or_else(|| std::env::var("ANDROID_ADB_SERVER_SOCKET").ok());
+    let Some(addr) = local_adb_server_addr(port_env.as_deref(), socket_env.as_deref()) else {
+        return;
+    };
+    if TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok() {
+        return;
+    }
+
+    let ps_cmd = if addr.port() == DEFAULT_ADB_SERVER_PORT {
+        "Start-Process -FilePath $env:PHONE_CLI_ADB_START -ArgumentList 'start-server' -WindowStyle Hidden"
+    } else {
+        "Start-Process -FilePath $env:PHONE_CLI_ADB_START -ArgumentList @('-P', $env:PHONE_CLI_ADB_PORT, 'start-server') -WindowStyle Hidden"
+    };
+    let started = Command::new(windows_powershell_path())
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps_cmd])
+        .env("PHONE_CLI_ADB_START", cmd.get_program())
+        .env("PHONE_CLI_ADB_PORT", addr.port().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    if !matches!(started, Ok(status) if status.success()) {
+        return;
+    }
+
+    let deadline = Instant::now() + START_TIMEOUT;
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn run_command_with_timeout(
     cmd: &mut Command,
     label: &str,
     timeout: Duration,
 ) -> Result<Output, AdbError> {
+    #[cfg(windows)]
+    ensure_windows_adb_server(cmd);
+
     let mut child = {
         #[cfg(all(test, unix))]
         let _spawn_guard = STUB_ADB_EXEC_LOCK
@@ -2386,11 +2613,15 @@ fn strip_xml_prolog(raw: &str) -> &str {
 }
 
 fn extract_direct_ui_xml(raw: &str) -> Option<&str> {
+    let xml = complete_ui_xml(raw)?;
+    (!xml.starts_with("<displays") || has_active_window(xml)).then_some(xml)
+}
+
+fn complete_ui_xml(raw: &str) -> Option<&str> {
     let body = strip_xml_prolog(raw);
     if body.starts_with("<displays") {
         let end = body.rfind("</displays>")?;
-        let xml = &body[..end + "</displays>".len()];
-        return has_active_window(xml).then_some(xml);
+        return Some(&body[..end + "</displays>".len()]);
     }
     if body.starts_with("<hierarchy") {
         let end = body.rfind("</hierarchy>")?;
@@ -2696,15 +2927,23 @@ impl AdbClient {
     ///
     /// Returns an error if both reads fail.
     pub fn current_display_size(&self) -> Result<ScreenSize, AdbError> {
-        let current = self
+        self.display_state().map(|(size, _)| size)
+    }
+
+    fn display_state(&self) -> Result<(ScreenSize, bool), AdbError> {
+        let output = self
             .run_raw_with_timeout(
                 &["shell", ANDROID_DISPLAY_SIZE_COMMAND],
                 "shell dumpsys window displays",
                 self.timeout.min(DISPLAY_SIZE_TIMEOUT),
             )
-            .ok()
-            .and_then(|out| parse_current_display_size(&String::from_utf8_lossy(&out.stdout)));
-        current.map_or_else(|| self.wm_size(), Ok)
+            .ok();
+        let text = output
+            .as_ref()
+            .map(|out| String::from_utf8_lossy(&out.stdout))
+            .unwrap_or_default();
+        let size = parse_current_display_size(&text).map_or_else(|| self.wm_size(), Ok)?;
+        Ok((size, may_have_split_panes(&text)))
     }
 
     /// Reads where the on-screen keyboard is, or `None` when it is closed.
@@ -2754,11 +2993,42 @@ impl AdbClient {
         Ok(parse_screen_on(&String::from_utf8_lossy(&out.stdout)))
     }
 
+    fn dump_ui_to_file(&self, dump_path: &str, compressed: bool) -> Result<(), (AdbError, bool)> {
+        let label = if compressed {
+            "shell uiautomator dump --compressed"
+        } else {
+            "shell uiautomator dump"
+        };
+        let args: Vec<&str> = if compressed {
+            vec!["shell", "uiautomator", "dump", "--compressed", dump_path]
+        } else {
+            vec!["shell", "uiautomator", "dump", dump_path]
+        };
+        let output = self.run_raw(&args, label).map_err(|err| (err, false))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined = format!("{stdout}\n{stderr}");
+        let not_idle = is_idle_timeout(&combined);
+        if !output.status.success() || not_idle || has_dump_error(&combined) {
+            return Err((
+                AdbError::CommandFailed {
+                    command: label.to_string(),
+                    code: output.status.code(),
+                    detail: first_diagnostic_line(&stdout, &stderr, output.status.code()),
+                },
+                not_idle,
+            ));
+        }
+        Ok(())
+    }
+
     /// Dumps the raw Android accessibility hierarchy XML via `uiautomator dump`.
     ///
     /// Asks for every window, because an open menu is a separate window that a plain dump leaves
     /// out. Accepts a plain hierarchy from Android versions that ignore `--windows`, and falls
-    /// back to a plain file dump when the reply has no active window.
+    /// back to a unique per-call temp file when the reply has no active window. When
+    /// `uiautomator` reports `could not get idle state` (for example on an animating screen),
+    /// retries once with `--compressed` before failing with an actionable error.
     ///
     /// # Errors
     ///
@@ -2772,28 +3042,84 @@ impl AdbClient {
         if let Some(xml) = extract_direct_ui_xml(&direct_text) {
             return Ok(xml.to_string());
         }
+        let direct_stderr = String::from_utf8_lossy(&direct.stderr);
+        let first_not_idle = is_idle_timeout(&direct_text) || is_idle_timeout(&direct_stderr);
+        let mut saw_not_idle = first_not_idle;
+        let mut fallback_not_idle = false;
 
-        let dump_path = format!("/data/local/tmp/lusor-ui-{}.xml", std::process::id());
-        let dump_result = self.run_shell_checked(
-            &["uiautomator", "dump", &dump_path],
-            "shell uiautomator dump",
-        );
-        let read_result = match dump_result {
-            Ok(_) => self.run_raw(&["exec-out", "cat", &dump_path], "exec-out cat"),
+        let dump_path = next_ui_dump_path();
+        let mut dumped = self.dump_ui_to_file(&dump_path, first_not_idle);
+        if let Err((_, not_idle)) = &dumped {
+            if !first_not_idle && *not_idle {
+                saw_not_idle = true;
+                dumped = self.dump_ui_to_file(&dump_path, true);
+            }
+        }
+        if let Err((err, not_idle)) = dumped {
+            let _ = self.run_raw(&["shell", "rm", "-f", &dump_path], "shell rm");
+            if not_idle {
+                saw_not_idle = true;
+                fallback_not_idle = true;
+            }
+            if saw_not_idle {
+                return Err(AdbError::CommandFailed {
+                    command: "uiautomator dump".to_string(),
+                    code: None,
+                    detail: format_not_idle_error(&err.to_string(), fallback_not_idle),
+                });
+            }
+            return Err(err);
+        }
+
+        let read_result = self.run_raw(&["exec-out", "cat", &dump_path], "exec-out cat");
+        let _ = self.run_raw(&["shell", "rm", "-f", &dump_path], "shell rm");
+
+        let cat_out = match read_result {
+            Ok(out) => out,
             Err(err) => {
-                let _ = self.run_raw(&["shell", "rm", "-f", &dump_path], "shell rm");
+                if saw_not_idle {
+                    return Err(AdbError::CommandFailed {
+                        command: "uiautomator dump".to_string(),
+                        code: None,
+                        detail: format_not_idle_error(&err.to_string(), fallback_not_idle),
+                    });
+                }
                 return Err(err);
             }
         };
-        let _ = self.run_raw(&["shell", "rm", "-f", &dump_path], "shell rm");
-
-        let cat_out = read_result?;
+        if !cat_out.status.success() {
+            let stdout = String::from_utf8_lossy(&cat_out.stdout);
+            let stderr = String::from_utf8_lossy(&cat_out.stderr);
+            let detail = first_diagnostic_line(&stdout, &stderr, cat_out.status.code());
+            if saw_not_idle {
+                return Err(AdbError::CommandFailed {
+                    command: "uiautomator dump".to_string(),
+                    code: cat_out.status.code(),
+                    detail: format_not_idle_error(&detail, fallback_not_idle),
+                });
+            }
+            return Err(AdbError::CommandFailed {
+                command: "exec-out cat".to_string(),
+                code: cat_out.status.code(),
+                detail,
+            });
+        }
         let xml = String::from_utf8_lossy(&cat_out.stdout).into_owned();
         if !xml.contains("<hierarchy") {
-            return Err(AdbError::Parse(format!(
-                "uiautomator dump returned no hierarchy: {}",
-                xml.trim().chars().take(200).collect::<String>()
-            )));
+            let snippet: String = xml.trim().chars().take(200).collect();
+            let detail = if snippet.is_empty() {
+                "no tree".to_string()
+            } else {
+                format!("uiautomator dump returned no hierarchy: {snippet}")
+            };
+            if saw_not_idle {
+                return Err(AdbError::CommandFailed {
+                    command: "uiautomator dump".to_string(),
+                    code: None,
+                    detail: format_not_idle_error(&detail, fallback_not_idle),
+                });
+            }
+            return Err(AdbError::Parse(detail));
         }
         Ok(xml)
     }
@@ -3087,6 +3413,16 @@ impl AdbClient {
     fn focused_text_len(&self) -> Option<usize> {
         let xml = self.dump_ui_xml().ok()?;
         focused_edit_text_len(&xml)
+    }
+
+    /// Moves the caret to the end of the focused field with [`MOVE_CARET_TO_END_SH`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `adb` fails.
+    pub fn move_caret_to_end(&self) -> Result<(), AdbError> {
+        self.run_shell_checked(&[MOVE_CARET_TO_END_SH], "shell input move caret to end")?;
+        Ok(())
     }
 
     fn type_ascii_chunks(&self, line: &str) -> Result<(), AdbError> {
@@ -3605,9 +3941,15 @@ impl AdbClient {
         )))
     }
 
-    /// Performs a centered directional swipe scaled by `amount` of the display dimension.
+    /// Performs a centered directional swipe within the display or active split-screen pane.
     ///
-    /// Reads display dimensions from [`Self::wm_size`], clamps `amount` to `0.1..=0.9`
+    /// When display 0 positively reports a visible `multi-window` or `split-screen-*` task,
+    /// checks a window dump for a divider on display 0. If `uiautomator` fails or truncates
+    /// (for example on an animating pane), falls back to the full display bounds. Complete
+    /// dumps with a divider but ambiguous or invalid active-pane bounds still stop the gesture.
+    ///
+    /// Reads rotated display dimensions from [`Self::current_display_size`] (falling back to
+    /// [`Self::wm_size`]), clamps `amount` to `0.1..=0.9`
     /// (default `0.55`), and computes centered start and end points clamped to `[0.15, 0.85]`
     /// along the swipe axis so gestures stay clear of status-bar, navigation-bar, and edge insets:
     /// - [`SwipeDirection::Up`] drags from a lower `y` to an upper `y` (scrolls content down).
@@ -3618,20 +3960,59 @@ impl AdbClient {
     /// # Errors
     ///
     /// Returns [`AdbError::InvalidInput`] if `amount` is not finite, or an [`AdbError`] if
-    /// reading display size or dispatching the swipe fails.
+    /// reading display size, validating complete split-screen bounds, or dispatching the swipe fails.
     pub fn swipe_direction(
         &self,
         direction: SwipeDirection,
         amount: Option<f32>,
         duration_ms: Option<u32>,
     ) -> Result<(), AdbError> {
-        let screen = self.wm_size()?;
-        let (x1, y1, x2, y2) = swipe_direction_points(screen, direction, amount)?;
+        let (screen, possible_split) = self.display_state()?;
+        let pane = if possible_split {
+            match self.run_raw(
+                &["exec-out", "uiautomator", "dump", "--windows", "/dev/tty"],
+                "exec-out uiautomator dump --windows",
+            ) {
+                Ok(windows) => {
+                    let xml = String::from_utf8_lossy(&windows.stdout);
+                    // Fall back to full display bounds if uiautomator cannot settle or truncates.
+                    match complete_ui_xml(&xml) {
+                        Some(xml) => {
+                            active_split_pane(xml).map_err(|msg| AdbError::Parse(msg.into()))?
+                        }
+                        None => None,
+                    }
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let (size, left, top) = if let Some(b) = pane {
+            // Below four pixels, rounding the 85% endpoint can reach the exclusive edge.
+            if b.left < 0
+                || b.top < 0
+                || i64::from(b.right) > i64::from(screen.width)
+                || i64::from(b.bottom) > i64::from(screen.height)
+                || b.right.saturating_sub(b.left) < 4
+                || b.bottom.saturating_sub(b.top) < 4
+            {
+                return Err(AdbError::Parse("invalid active split-screen bounds".into()));
+            }
+            (
+                ScreenSize::new(b.right.abs_diff(b.left), b.bottom.abs_diff(b.top)),
+                b.left,
+                b.top,
+            )
+        } else {
+            (screen, 0, 0)
+        };
+        let (x1, y1, x2, y2) = swipe_direction_points(size, direction, amount)?;
         self.swipe(
-            x1,
-            y1,
-            x2,
-            y2,
+            left + x1,
+            top + y1,
+            left + x2,
+            top + y2,
             duration_ms.unwrap_or(DEFAULT_SWIPE_DURATION_MS),
         )
     }
@@ -4153,6 +4534,179 @@ esac"#,
     }
 
     #[test]
+    fn swipe_skips_window_dump_unless_split_mode_is_visible() {
+        assert!(!may_have_split_panes(""));
+        assert!(!may_have_split_panes("mDisplayId=0\ncur=1080x2400"));
+        assert!(!may_have_split_panes(
+            "visible=true visibleRequested=true mode=fullscreen"
+        ));
+        assert!(!may_have_split_panes("visible=true mode=pinned"));
+        assert!(!may_have_split_panes("visible=true mode=freeform"));
+        assert!(!may_have_split_panes("visible=false mode=multi-window"));
+        assert!(!may_have_split_panes(
+            "visible=false mode=split-screen-primary"
+        ));
+        assert!(!may_have_split_panes(
+            "Display: mDisplayId=1\n Task{ visible=true mode=multi-window}"
+        ));
+        assert!(may_have_split_panes(
+            "Display: mDisplayId=0\n Task{ visible=true mode=multi-window}"
+        ));
+        assert!(may_have_split_panes(
+            "visible=true mode=split-screen-primary"
+        ));
+        assert!(may_have_split_panes("mode=multi-window visible=true"));
+        assert!(may_have_split_panes(
+            "visible=true mode=fullscreen\nvisible=true mode=split-screen-secondary"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn display_size_command_uses_grep_e_for_split_modes() {
+        assert!(!ANDROID_DISPLAY_SIZE_COMMAND.contains("grep -oE"));
+        let command =
+            format!("dumpsys() {{ printf '%s\\n' \"$FIXTURE\"; }}\n{ANDROID_DISPLAY_SIZE_COMMAND}");
+        for (task, needs_dump) in [
+            ("visible=true visibleRequested=true mode=fullscreen", false),
+            ("visible=true mode=pinned", false),
+            ("visible=true mode=freeform", false),
+            ("visible=false mode=split-screen-primary", false),
+            ("visible=true mode=multi-window", true),
+            ("mode=multi-window visible=true", true),
+            ("visible=true mode=split-screen-secondary", true),
+        ] {
+            let fixture = format!(
+                "  Display: mDisplayId=0 rootTasks=2\n    init=1080x2400 cur=1080x2400\n    * Task{{ {task}}}"
+            );
+            let output = Command::new("sh")
+                .args(["-c", &command])
+                .env("FIXTURE", fixture)
+                .output()
+                .expect("run display filter");
+            assert!(output.status.success());
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                parse_current_display_size(&text),
+                Some(ScreenSize::new(1080, 2400))
+            );
+            assert_eq!(may_have_split_panes(&text), needs_dump, "{task}: {text}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swipe_direction_scopes_gestures_to_the_active_split_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls");
+        let xml = dir.path().join("windows");
+        let stub = write_stub_adb(
+            dir.path(),
+            &format!(
+                r#"
+case "$*" in
+  *"dumpsys window displays"*) printf 'Display: mDisplayId=0\n cur=2400x2400\n Task{{ visible=true mode=fullscreen}}\n Task{{ visible=true mode=multi-window}}\n' ;;
+  *"uiautomator dump --windows"*)
+    if [ -f "{0}.fail" ]; then
+      echo "ERROR: could not get idle state"
+      exit 1
+    fi
+    cat "{0}" ;;
+  *"input swipe"*) echo "$*" >> "{1}" ;;
+esac"#,
+                xml.display(),
+                log.display()
+            ),
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let divider = r#"<window type="TYPE_SPLIT_SCREEN_DIVIDER"/>"#;
+        let bottom =
+            r#"<window active="true" type="TYPE_APPLICATION" bounds="[0,1183][1080,2400]"/>"#;
+        let right =
+            r#"<window type="TYPE_APPLICATION" bounds="[1183,0][2400,1080]" active="true"/>"#;
+        let send = |windows: &str, other: &str, direction| {
+            std::fs::write(&xml, format!(r#"<displays><display id="1">{other}</display><display id="0">{windows}</display></displays>"#)).unwrap();
+            client.swipe_direction(direction, None, None)
+        };
+        send(&format!("{bottom}{divider}"), right, SwipeDirection::Up).unwrap();
+        send(&format!("{divider}{right}"), bottom, SwipeDirection::Left).unwrap();
+        send(bottom, divider, SwipeDirection::Down).unwrap();
+        for invalid in [
+            String::new(),
+            format!("{bottom}{right}"),
+            bottom.replace("1183", "2500"),
+            bottom.replace("1080", "3000"),
+        ] {
+            assert!(send(&format!("{divider}{invalid}"), right, SwipeDirection::Right).is_err());
+        }
+        // Truncated or failing uiautomator dumps fall back to full display bounds.
+        std::fs::write(&xml, "<displays><display id='0'>").unwrap();
+        client
+            .swipe_direction(SwipeDirection::Up, None, None)
+            .expect("truncated dump falls back");
+        std::fs::write(format!("{}.fail", xml.display()), "1").unwrap();
+        client
+            .swipe_direction(SwipeDirection::Up, None, None)
+            .expect("failed dump falls back");
+        let calls = std::fs::read_to_string(log).unwrap();
+        let swipes: Vec<_> = calls.lines().collect();
+        assert_eq!(swipes.len(), 5);
+        assert!(swipes[0].ends_with("input swipe 540 2126 540 1457 300"));
+        assert!(swipes[1].ends_with("input swipe 2126 540 1457 540 300"));
+        assert!(swipes[2].ends_with("input swipe 1200 540 1200 1860 300"));
+        assert!(swipes[3].ends_with("input swipe 1200 1860 1200 540 300"));
+        assert!(swipes[4].ends_with("input swipe 1200 1860 1200 540 300"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swipe_direction_uses_rotated_current_display_size_in_landscape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("calls.log");
+        let stub = write_stub_adb(
+            dir.path(),
+            &format!(
+                r#"printf '%s\n' "$*" >> "{}"
+case "$*" in *"uiautomator dump --windows"*) echo "ERROR: could not get idle state"; exit 1 ;; esac
+case "$*" in
+*"dumpsys window displays"*) printf '  Display: mDisplayId=0 rootTasks=1\n    init=1080x2400 450dpi cur=2400x1080 app=2187x1080\n Task{{ visible=true mode=fullscreen}}\n Task{{ visible=false mode=multi-window}}\n Display: mDisplayId=1\n Task{{ visible=true mode=multi-window}}\n' ;;
+*"wm size"*) echo "Physical size: 1080x2400" ;;
+esac
+exit 0"#,
+                log.display()
+            ),
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.to_str().expect("utf8"));
+        client
+            .swipe_direction(SwipeDirection::Up, None, Some(300))
+            .expect("landscape swipe up");
+        client
+            .swipe_direction(SwipeDirection::Left, None, Some(300))
+            .expect("landscape swipe left");
+
+        let calls = std::fs::read_to_string(&log).expect("read log");
+        assert!(
+            !calls.contains("uiautomator"),
+            "unexpected window dump: {calls}"
+        );
+        let swipes: Vec<&str> = calls
+            .lines()
+            .filter(|l| l.contains("input swipe"))
+            .collect();
+        assert_eq!(swipes.len(), 2, "calls: {calls}");
+        assert!(
+            swipes[0].contains("input swipe 1200 837 1200 243 300"),
+            "expected centered landscape Up swipe within 2400x1080, got: {}",
+            swipes[0]
+        );
+        assert!(
+            swipes[1].contains("input swipe 1860 540 540 540 300"),
+            "expected centered landscape Left swipe within 2400x1080, got: {}",
+            swipes[1]
+        );
+    }
+
+    #[test]
     fn parses_the_visible_keyboard_on_the_default_display() {
         let open = "  Display: mDisplayId=0 (organized)
         InsetsSource id=3 type=ime frame=[0,1392][1080,2400] visibleFrame=[0,1392][1080,2400] visible=true flags= sideHint=BOTTOM boundingRects=null
@@ -4321,6 +4875,37 @@ exit 0"#,
             !calls.contains("keyevent 279"),
             "must never paste stale clipboard via keyevent 279 when set-text is unsupported: {calls}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moves_caret_to_end_in_one_call_with_ctrl_only_where_android_honors_it() {
+        for (api, expected) in [
+            ("33", "input keycombination 113 123\n"),
+            ("31", "input keyevent 123\n"),
+            ("", "input keyevent 123\n"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let log = tmp.path().join("calls.log");
+            let keys = tmp.path().join("keys.log");
+            let stub = write_stub_adb(
+                tmp.path(),
+                &format!(
+                    r#"printf 'adb call\n' >> "{}"
+getprop() {{ printf '{api}\n'; }}
+input() {{ printf 'input %s\n' "$*" >> "{}"; }}
+eval "$4""#,
+                    log.display(),
+                    keys.display()
+                ),
+            );
+
+            let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+            client.move_caret_to_end().expect("move caret");
+
+            assert_eq!(std::fs::read_to_string(&keys).expect("keys"), expected);
+            assert_eq!(std::fs::read_to_string(&log).expect("log"), "adb call\n");
+        }
     }
 
     #[cfg(unix)]
@@ -5295,6 +5880,133 @@ exit 0"#,
         assert!(xml.starts_with("<hierarchy "));
         assert!(xml.ends_with("</hierarchy>"));
         assert!(xml.contains("literal <window foo> text"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_ui_xml_uses_unique_temp_paths_across_calls() {
+        let p1 = next_ui_dump_path();
+        let p2 = next_ui_dump_path();
+        assert_ne!(p1, p2);
+        assert!(p1.starts_with("/data/local/tmp/lusor-ui-"));
+        assert_eq!(
+            std::path::Path::new(&p1).extension(),
+            Some(std::ffi::OsStr::new("xml"))
+        );
+        assert!(p2.starts_with("/data/local/tmp/lusor-ui-"));
+        assert_eq!(
+            std::path::Path::new(&p2).extension(),
+            Some(std::ffi::OsStr::new("xml"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_ui_xml_goes_straight_to_compressed_on_direct_not_idle_and_cleans_up() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let log = tmp.path().join("calls.log");
+        let stub = write_stub_adb(
+            tmp.path(),
+            &format!(
+                r#"printf '%s\n' "$*" >> "{}"
+case "$*" in
+*"--windows"*) printf 'ERROR: could not get idle state.\n' ;;
+*"--compressed"*) printf 'UI hierchary dumped to file\n' ;;
+*"exec-out cat"*) printf '<hierarchy rotation="0"><node package="com.example" text="Live" bounds="[0,0][100,100]" /></hierarchy>' ;;
+esac
+exit 0"#,
+                log.display()
+            ),
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let xml = client.dump_ui_xml().expect("compressed fallback");
+        assert!(xml.contains("Live"));
+
+        let calls = std::fs::read_to_string(&log).expect("read log");
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("uiautomator dump --compressed")));
+        assert!(!lines.iter().any(
+            |l| l.contains("uiautomator dump /data/local/tmp/") && !l.contains("--compressed")
+        ));
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("shell rm -f /data/local/tmp/lusor-ui-")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_ui_xml_retries_compressed_on_exit_zero_uppercase_not_idle_fallback() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let log = tmp.path().join("calls.log");
+        let stub = write_stub_adb(
+            tmp.path(),
+            &format!(
+                r#"printf '%s\n' "$*" >> "{}"
+case "$*" in
+*"--windows"*) printf 'ERROR: unknown option\n' ;;
+*"--compressed"*) printf 'UI hierchary dumped to file\n' ;;
+*"uiautomator dump /data/local/tmp/"*) printf 'ERROR: Could not get idle state.\n' ;;
+*"exec-out cat"*) printf '<hierarchy rotation="0"><node package="com.example" text="RetryOk" bounds="[0,0][100,100]" /></hierarchy>' ;;
+esac
+exit 0"#,
+                log.display()
+            ),
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let xml = client.dump_ui_xml().expect("compressed retry");
+        assert!(xml.contains("RetryOk"));
+
+        let calls = std::fs::read_to_string(&log).expect("read log");
+        assert!(calls.contains("uiautomator dump --compressed"));
+        assert!(calls.contains("shell rm -f /data/local/tmp/lusor-ui-"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_ui_xml_reports_animating_screen_when_compressed_retry_also_hits_not_idle() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let log = tmp.path().join("calls.log");
+        let stub = write_stub_adb(
+            tmp.path(),
+            &format!(
+                r#"printf '%s\n' "$*" >> "{}"
+case "$*" in
+*"--windows"*) printf 'ERROR: could not get idle state.\n' ;;
+*"--compressed"*) printf 'ERROR: could not get idle state.\n' ;;
+esac
+exit 0"#,
+                log.display()
+            ),
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let err = client.dump_ui_xml().expect_err("must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("did not go idle"), "unexpected error: {msg}");
+        assert!(msg.contains("animating"), "unexpected error: {msg}");
+        let calls = std::fs::read_to_string(&log).expect("read log");
+        assert!(!calls.contains("exec-out cat"));
+        assert!(calls.contains("shell rm -f /data/local/tmp/lusor-ui-"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dump_ui_xml_keeps_distinct_fallback_detail_after_direct_not_idle() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stub = write_stub_adb(
+            tmp.path(),
+            r#"case "$*" in
+*"--windows"*) printf 'ERROR: could not get idle state.\n' ;;
+*"--compressed"*) printf 'ERROR: null root node\n' ;;
+esac
+exit 0"#,
+        );
+        let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+        let err = client.dump_ui_xml().expect_err("must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("did not go idle"), "unexpected error: {msg}");
+        assert!(msg.contains("null root node"), "unexpected error: {msg}");
     }
 
     #[cfg(unix)]
@@ -6787,5 +7499,181 @@ exit 0"#,
         assert!(msg.contains("rejected `input keycombination`"), "{msg}");
         assert!(msg.contains("API 34"), "{msg}");
         assert!(!msg.contains("Android 13 (API 33) or newer"), "{msg}");
+    }
+
+    #[test]
+    fn focused_edit_text_len_matches_android_editable_subclasses_safely() {
+        let wrap = |class: &str, text: &str, password: bool| {
+            format!(
+                r#"<hierarchy rotation="0"><node class="{class}" text="{text}" focused="true" password="{password}" bounds="[0,0][400,100]" /></hierarchy>"#
+            )
+        };
+        assert_eq!(
+            focused_edit_text_len(&wrap("android.widget.EditText", "hello", false)),
+            Some(5)
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "android.widget.AutoCompleteTextView",
+                "Search",
+                false
+            )),
+            Some(6)
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "android.widget.MultiAutoCompleteTextView",
+                "tags",
+                false
+            )),
+            Some(4)
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "androidx.appcompat.widget.AppCompatEditText",
+                "test",
+                false
+            )),
+            Some(4)
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "androidx.appcompat.widget.AppCompatAutoCompleteTextView",
+                "query",
+                false
+            )),
+            Some(5)
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "com.google.android.material.textfield.TextInputEditText",
+                "billing",
+                false
+            )),
+            Some(7)
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "androidx.appcompat.widget.SearchView$SearchAutoComplete",
+                "maps",
+                false
+            )),
+            Some(4)
+        );
+
+        // Non-editable wrappers under textfield package and buttons must return None.
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "com.google.android.material.textfield.TextInputLayout",
+                "",
+                false
+            )),
+            None
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "com.google.android.material.textfield.StartCompoundLayout",
+                "",
+                false
+            )),
+            None
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap(
+                "com.google.android.material.textfield.CheckableImageButton",
+                "",
+                false
+            )),
+            None
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap("android.widget.Button", "Submit", false)),
+            None
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap("android.widget.AutoCompleteTextView", "secret", true)),
+            None
+        );
+        assert_eq!(
+            focused_edit_text_len(&wrap("android.widget.EditText", "a&#10;b", false)),
+            None
+        );
+
+        // Outer focused editable/container must not shadow the inner focused input.
+        let nested = r#"<hierarchy rotation="0"><node class="com.google.android.material.textfield.TextInputLayout" text="" focused="true" bounds="[0,0][400,120]"><node class="android.widget.EditText" text="outer" focused="true" bounds="[0,0][400,120]"><node class="com.google.android.material.textfield.TextInputEditText" text="inner!" focused="true" bounds="[0,0][400,120]" /></node></node></hierarchy>"#;
+        assert_eq!(focused_edit_text_len(nested), Some(6));
+    }
+
+    #[test]
+    fn windows_adb_prestart_helpers_guard_paths_ports_and_flags() {
+        fn args<'a>(items: &[&'a str]) -> Vec<&'a OsStr> {
+            items.iter().map(|s| OsStr::new(*s)).collect()
+        }
+
+        assert!(is_adb_executable_path(OsStr::new("adb")));
+        assert!(is_adb_executable_path(OsStr::new("adb.exe")));
+        assert!(is_adb_executable_path(OsStr::new(
+            r"C:\Users\dev\AppData\Local\Android\Sdk\platform-tools\ADB.EXE"
+        )));
+        assert!(!is_adb_executable_path(OsStr::new("stub-adb.cmd")));
+        assert!(!is_adb_executable_path(OsStr::new("adb.cmd")));
+        assert!(!is_adb_executable_path(OsStr::new("adb-wrapper.exe")));
+
+        assert_eq!(
+            local_adb_server_addr(None, None),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5037)))
+        );
+        assert_eq!(
+            local_adb_server_addr(Some("5038"), None),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5038)))
+        );
+        assert_eq!(local_adb_server_addr(Some("0"), None), None);
+        assert_eq!(local_adb_server_addr(Some("not-a-port"), None), None);
+        assert_eq!(
+            local_adb_server_addr(Some("5038"), Some("tcp:127.0.0.1:5040")),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5040)))
+        );
+        assert_eq!(
+            local_adb_server_addr(None, Some("tcp:localhost:5041")),
+            Some(SocketAddr::from(([127, 0, 0, 1], 5041)))
+        );
+        assert_eq!(local_adb_server_addr(None, Some("tcp:10.0.0.2:5037")), None);
+        assert_eq!(
+            local_adb_server_addr(None, Some("localfilesystem:/tmp/adb")),
+            None
+        );
+
+        assert!(should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["devices", "-l"])
+        ));
+        assert!(should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-s", "SERIAL123", "shell", "echo", "hi"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["version"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["kill-server"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-P", "5040", "devices"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-H", "192.168.1.5", "devices"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("adb.exe"),
+            args(&["-L", "tcp:127.0.0.1:5040", "devices"])
+        ));
+        assert!(!should_prestart_adb_server(
+            OsStr::new("stub-adb.cmd"),
+            args(&["devices", "-l"])
+        ));
     }
 }

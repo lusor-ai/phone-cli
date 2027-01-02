@@ -1,13 +1,13 @@
 ---
 title: "Command reference"
-description: "Complete CLI reference for phone-cli covering global options, all 28 flat commands in v0.7.10, output formats, local hybrid vision, device leases, warm daemon, selectors, and key names."
+description: "Complete CLI reference for phone-cli covering global options, all 28 flat commands in v0.7.11, output formats, local hybrid vision, device leases, warm daemon, selectors, and key names."
 ---
 
 Every command can be invoked as `phone` or `phone-cli`. Global options are accepted anywhere on the command line, before or after the command name.
 
-## Included in `v0.7.10`
+## Included in `v0.7.11`
 
-`phone-cli` `v0.7.10` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 28 flat CLI commands (including `swipe-catch` and top-level `claim` and `release`), `--format <compact|markdown|json>` (alias `md`), 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and 16 MCP tools returned by `tools/list` (17 accepted tool names including the backward-compatible `phone_cdp` alias) over both stdio and loopback Streamable HTTP:
+`phone-cli` `v0.7.11` on [github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) ships all 28 flat CLI commands (including `swipe-catch` and top-level `claim` and `release`), `--format <compact|markdown|json>` (alias `md`), 4 embedded skill files (`SKILL.md`, `onboarding.md`, `install.md`, and `setup-prompt.md`), and 16 MCP tools returned by `tools/list` (17 accepted tool names including the backward-compatible `phone_cdp` alias) over both stdio and loopback Streamable HTTP:
 
 - **Core control, screen reading, and opt-in local hybrid vision.** `devices` (`rename`, `unname`, `wifi`, preserved `simctl` `deviceTypeIdentifier`), `doctor`, `snapshot`/`tree` (`-i`, `--diff`, `--read tree|hybrid`, `--som`, `--som-out`, `--screenshot`, `--base64`), `read` (Markdown output by default), `tap`, `type`, `swipe`, `swipe-catch`, `scroll`, `press`, `open`, `no-thanks`, `screenshot`, and `setup vision` (alias `vision <setup|status>`).
 - **Tier 3 native macOS desktop control.** `--platform macos` (aliases `mac` and `desktop`, or `-d macos`) drives local macOS apps through Apple's `AXUIElement`, `CGEvent`, and `/usr/sbin/screencapture` APIs with generational `{ ref, seq }` refs, main-display `--som` overlays, and modifier key chords. Requires macOS Accessibility permission (and Screen Recording permission for screenshots or `--som`), is local-only (rejects `--cloud` and mobile transport flags), and requires Bearer auth over Streamable HTTP MCP.
@@ -214,8 +214,15 @@ Options:
 - `--text <val>`, `--desc <val>`, or `--res <val>` and optional `--index <n>`: Focus and fill a live 0-based selector.
 - `--clear`: Clear the field before typing. Omit `<text>` or pass `""` to clear the field and type nothing.
 - `--submit`: Send Enter after typing.
+- `--verify`: Read the screen after typing (up to three times, 150 ms apart) and check that the target field shows the text. Off by default because it adds a screen read. On Android with the Helper DEX, a targeted `--verify` call on a text field also checks whether the focusing tap moved input focus before clearing or typing; if another field kept focus (for example when a tap lands while a list is still settling after `phone scroll`), it skips typing and `--submit` and fails with `not_focused`. Otherwise, if the post-type check fails, `phone type` exits with code `type_unverified`, skips `--submit`, and prints the fresh snapshot, which names the field that got the text when one did. The keys were still sent, so check the fields before typing again. Password fields that show only mask characters pass without a text check. Not available with `--cloud` or for clear-only calls.
 
 Pass at most one target (`--ref`, `--text`, `--desc`, or `--res`). `--seq` requires `--ref`, and `--index` requires `--text`, `--desc`, or `--res`.
+
+`--verify` finds the target field in the fresh snapshot by its resource ID, then its description, then the tap point. It never assumes the focused field is the target, because a dropped tap leaves the text in the previously focused field. Without a target, it checks the focused field. A field passes when its text contains what you typed, ignoring extra whitespace; for numbers, digits alone are compared so formatting like `(555) 123-4567` still passes. Text left over from a failed `--clear` is not detected.
+
+```bash
+phone type "6" --text "1" --clear --verify
+```
 
 ### `phone swipe`
 
@@ -480,7 +487,7 @@ phone release emulator-5554 --token "$LEASE_TOKEN"
 
 ### `phone lease <acquire|renew|release|status>`
 
-Coordinates exclusive per-device TTL leases across concurrent agents or processes using OS advisory file locking (`File::try_lock()`) and atomic `0600` updates to `~/.phone-cli/leases.json` (`PHONE_CLI_LEASES_FILE`). Assigns monotonic fencing tokens and 256-bit `lease_<hex>` tokens, and automatically reaps expired leases and dead owner PIDs.
+Coordinates exclusive per-device TTL leases across concurrent agents or processes using OS advisory file locking (`File::try_lock()`) and atomic `0600` updates to `~/.phone-cli/leases.json` (`PHONE_CLI_LEASES_FILE`). Assigns monotonic fencing tokens and 256-bit `lease_<hex>` tokens, and automatically reaps expired leases and dead owner PIDs. With `adb`, an Android lease covers the phone itself, so it still applies when the phone is reached over USB, a new Wi-Fi port, or its mDNS name.
 
 | Subcommand | Usage | Description |
 | --- | --- | --- |
@@ -535,7 +542,7 @@ phone skill install --dir ./custom-skills
 
 ### `phone mcp`
 
-Starts the stdio or loopback Streamable HTTP JSON-RPC 2.0 MCP server, or prints zero-network client configuration snippets. Exposes 16 tools returned by `tools/list` and accepts 17 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`): `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_read`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, `phone_browser` (plus `phone_cdp`), and inline-only `phone_map_show`, `phone_map_route`, and `phone_map_validate`. Action tools (`phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`) also accept optional boolean `humanize` (default `false`).
+Starts the stdio or loopback Streamable HTTP JSON-RPC 2.0 MCP server, or prints zero-network client configuration snippets. Exposes 16 tools returned by `tools/list` and accepts 17 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`): `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_read`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, `phone_browser` (plus `phone_cdp`), and inline-only `phone_map_show`, `phone_map_route`, and `phone_map_validate`. Action tools (`phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`) also accept optional boolean `humanize` (default `false`). `phone_type` also accepts optional boolean `verify` (default `false`), which works like `phone type --verify`.
 
 Modes:
 

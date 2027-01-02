@@ -2114,9 +2114,27 @@ fn is_bottom_nav_excl(cls_lower: &str) -> bool {
     cls_lower.contains("navigationbarview") || cls_lower.contains("bottomnavigation")
 }
 
+fn is_header_bar_rid(raw_tail: &str) -> bool {
+    const SUFFIXES: &[&str] = &["toolbar", "actionbar", "action_bar", "appbar", "app_bar"];
+    SUFFIXES.iter().any(|suffix| {
+        raw_tail == *suffix
+            || raw_tail
+                .strip_suffix(suffix)
+                .is_some_and(|prefix| prefix.ends_with('_'))
+    })
+}
+
 fn is_header_bar_element(el: &GeomElement) -> bool {
-    (el.cls_lower.contains("toolbar") || el.cls_lower.contains("navigationbar"))
-        && !is_bottom_nav_excl(&el.cls_lower)
+    if is_bottom_nav_excl(&el.cls_lower) {
+        return false;
+    }
+    if el.cls_lower.contains("toolbar") || el.cls_lower.contains("navigationbar") {
+        return true;
+    }
+    is_header_bar_rid(&el.raw_tail)
+        && !el.interactive
+        && !matches_class_suffix(&el.cls_lower, HEADER_CONTROL_CLS_SUFFIXES)
+        && !matches_class_suffix(&el.cls_lower, STATIC_TEXT_CLS_SUFFIXES)
 }
 
 fn is_explicit_header_cls(cls_lower: &str) -> bool {
@@ -2660,19 +2678,51 @@ pub fn stable_chrome_fingerprint(input: &FingerprintInput) -> StableChromeFinger
         }
     }
 
-    let mut in_scroll = vec![false; valid.len()];
-    let mut inside_bottom_bar = vec![false; valid.len()];
-    let mut header_bars = Vec::new();
-    for idx in 0..valid.len() {
-        in_scroll[idx] = is_inside_any(idx, &valid, &scroll_containers);
-        inside_bottom_bar[idx] = is_inside_any(idx, &valid, &bottom_bars);
-        if is_header_bar_element(&valid[idx])
-            && valid[idx].y <= 0.35 * screen_height
-            && !in_scroll[idx]
-        {
-            header_bars.push(idx);
+    let is_root_like_scroll =
+        |sc: &GeomElement| sc.y <= 0.05 * screen_height && sc.h >= 0.75 * screen_height;
+
+    let is_only_in_root_like_scrolls = |bar_idx: usize| {
+        let bar = &valid[bar_idx];
+        !scroll_containers.iter().any(|&sc_idx| {
+            let sc = &valid[sc_idx];
+            sc_idx != bar_idx
+                && bar.area < sc.area
+                && center_within(bar, sc)
+                && !is_root_like_scroll(sc)
+        })
+    };
+
+    let header_bar_candidates: Vec<usize> = valid
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, g)| {
+            (is_header_bar_element(g) && g.y <= 0.35 * screen_height && g.h <= 0.25 * screen_height)
+                .then_some(idx)
+        })
+        .collect();
+
+    let mut exempt_chrome_bar_flags = vec![false; valid.len()];
+    let mut exempt_chrome_bars = Vec::new();
+    for &idx in header_bar_candidates.iter().chain(bottom_bars.iter()) {
+        if !exempt_chrome_bar_flags[idx] && is_only_in_root_like_scrolls(idx) {
+            exempt_chrome_bar_flags[idx] = true;
+            exempt_chrome_bars.push(idx);
         }
     }
+
+    let mut in_scroll = vec![false; valid.len()];
+    let mut inside_bottom_bar = vec![false; valid.len()];
+    for idx in 0..valid.len() {
+        let inside_exempt_chrome =
+            exempt_chrome_bar_flags[idx] || is_inside_any(idx, &valid, &exempt_chrome_bars);
+        in_scroll[idx] = !inside_exempt_chrome && is_inside_any(idx, &valid, &scroll_containers);
+        inside_bottom_bar[idx] = is_inside_any(idx, &valid, &bottom_bars);
+    }
+
+    let header_bars: Vec<usize> = header_bar_candidates
+        .into_iter()
+        .filter(|&idx| !in_scroll[idx])
+        .collect();
 
     let title = extract_chrome_title(
         &valid,
@@ -2768,6 +2818,8 @@ pub fn fingerprint_snapshot(screen: &SnapshotScreen) -> AppMapScreen {
                 .as_deref()
                 .and_then(|flags| flags.get(idx).copied())
                 .unwrap_or((false, false));
+            let scrollable = el.scrollable == Some(true) || scrollable;
+            let password = el.password == Some(true) || password;
             FingerprintElement {
                 cls: el.class.clone(),
                 id: el.id.clone(),
@@ -4600,86 +4652,80 @@ mod tests {
 
     #[test]
     fn fingerprint_snapshot_matches_chrome_v1_create_account_vector() {
+        let mk = |r: &str,
+                  frame: [i32; 4],
+                  text: Option<&str>,
+                  desc: Option<&str>,
+                  id: &str,
+                  class: &str,
+                  clickable: bool| InteractElement {
+            r#ref: Some(r.to_string()),
+            frame,
+            text: text.map(ToString::to_string),
+            desc: desc.map(ToString::to_string),
+            id: Some(id.to_string()),
+            class: class.to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            password: None,
+            scrollable: None,
+            hint: None,
+            clickable,
+        };
         let snap = SnapshotScreen {
             seq: 1,
             size: Some(ScreenSize::new(1080, 2400)),
             app: Some("com.example.music".to_string()),
             elements: vec![
-                InteractElement {
-                    r#ref: Some("e0".to_string()),
-                    frame: [0, 0, 1080, 72],
-                    text: None,
-                    desc: None,
-                    id: Some("android:id/statusBarBackground".to_string()),
-                    class: "android.view.View".to_string(),
-                    value: None,
-                    range: None,
-                    checked: None,
-                    selected: None,
-                    disabled: None,
-                    focused: None,
-                    clickable: false,
-                },
-                InteractElement {
-                    r#ref: Some("e1".to_string()),
-                    frame: [0, 96, 144, 144],
-                    text: None,
-                    desc: Some("Navigate up".to_string()),
-                    id: Some("com.example.music:id/back_button".to_string()),
-                    class: "android.widget.ImageButton".to_string(),
-                    value: None,
-                    range: None,
-                    checked: None,
-                    selected: None,
-                    disabled: None,
-                    focused: None,
-                    clickable: true,
-                },
-                InteractElement {
-                    r#ref: Some("e2".to_string()),
-                    frame: [168, 124, 620, 84],
-                    text: Some("Create account".to_string()),
-                    desc: None,
-                    id: Some("com.example.music:id/title".to_string()),
-                    class: "android.widget.TextView".to_string(),
-                    value: None,
-                    range: None,
-                    checked: None,
-                    selected: None,
-                    disabled: None,
-                    focused: None,
-                    clickable: false,
-                },
-                InteractElement {
-                    r#ref: Some("e3".to_string()),
-                    frame: [64, 520, 952, 132],
-                    text: Some("Email".to_string()),
-                    desc: None,
-                    id: Some("com.example.music:id/email_field".to_string()),
-                    class: "android.widget.EditText".to_string(),
-                    value: None,
-                    range: None,
-                    checked: None,
-                    selected: None,
-                    disabled: None,
-                    focused: None,
-                    clickable: true,
-                },
-                InteractElement {
-                    r#ref: Some("e4".to_string()),
-                    frame: [64, 720, 952, 132],
-                    text: Some("Next".to_string()),
-                    desc: None,
-                    id: Some("com.example.music:id/next_btn".to_string()),
-                    class: "android.widget.Button".to_string(),
-                    value: None,
-                    range: None,
-                    checked: None,
-                    selected: None,
-                    disabled: None,
-                    focused: None,
-                    clickable: true,
-                },
+                mk(
+                    "e0",
+                    [0, 0, 1080, 72],
+                    None,
+                    None,
+                    "android:id/statusBarBackground",
+                    "android.view.View",
+                    false,
+                ),
+                mk(
+                    "e1",
+                    [0, 96, 144, 144],
+                    None,
+                    Some("Navigate up"),
+                    "com.example.music:id/back_button",
+                    "android.widget.ImageButton",
+                    true,
+                ),
+                mk(
+                    "e2",
+                    [168, 124, 620, 84],
+                    Some("Create account"),
+                    None,
+                    "com.example.music:id/title",
+                    "android.widget.TextView",
+                    false,
+                ),
+                mk(
+                    "e3",
+                    [64, 520, 952, 132],
+                    Some("Email"),
+                    None,
+                    "com.example.music:id/email_field",
+                    "android.widget.EditText",
+                    true,
+                ),
+                mk(
+                    "e4",
+                    [64, 720, 952, 132],
+                    Some("Next"),
+                    None,
+                    "com.example.music:id/next_btn",
+                    "android.widget.Button",
+                    true,
+                ),
             ],
             formatted: None,
         };
@@ -4947,6 +4993,189 @@ mod tests {
             clean_report.valid,
             "clean map should validate strictly: {:?}",
             clean_report.errors
+        );
+    }
+
+    #[test]
+    fn stable_chrome_fingerprint_keeps_app_bar_and_bottom_nav_inside_root_scroll_view() {
+        let fp = stable_chrome_fingerprint(&FingerprintInput {
+            app: "com.example.shop".to_string(),
+            size: Some(FingerprintSize {
+                width: 1080.0,
+                height: 2400.0,
+            }),
+            elements: vec![
+                FingerprintElement {
+                    frame: [0.0, 0.0, 1080.0, 2400.0],
+                    cls: "androidx.core.widget.NestedScrollView".to_string(),
+                    id: Some("com.example.shop:id/root_scroll".to_string()),
+                    text: None,
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(true),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [0.0, 100.0, 1080.0, 168.0],
+                    cls: "android.widget.LinearLayout".to_string(),
+                    id: Some("com.example.shop:id/main_app_bar".to_string()),
+                    text: None,
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(false),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [16.0, 120.0, 96.0, 96.0],
+                    cls: "android.widget.ImageButton".to_string(),
+                    id: None,
+                    text: None,
+                    desc: Some("Navigate up".to_string()),
+                    interactive: Some(true),
+                    scrollable: Some(false),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [144.0, 130.0, 420.0, 72.0],
+                    cls: "android.widget.TextView".to_string(),
+                    id: Some("com.example.shop:id/toolbar_title".to_string()),
+                    text: Some("Orders".to_string()),
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(false),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [48.0, 420.0, 984.0, 180.0],
+                    cls: "android.widget.TextView".to_string(),
+                    id: None,
+                    text: Some("Order #12345".to_string()),
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(false),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [0.0, 2180.0, 1080.0, 220.0],
+                    cls: "com.google.android.material.bottomnavigation.BottomNavigationView"
+                        .to_string(),
+                    id: Some("com.example.shop:id/bottom_nav".to_string()),
+                    text: None,
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(false),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [40.0, 2210.0, 220.0, 140.0],
+                    cls: "android.widget.Button".to_string(),
+                    id: None,
+                    text: Some("Home".to_string()),
+                    desc: None,
+                    interactive: Some(true),
+                    scrollable: Some(false),
+                    password: None,
+                },
+            ],
+        });
+        assert_eq!(fp.title, "Orders");
+        assert!(
+            fp.layout.contains("h=back"),
+            "header back button inside root scroll app bar should stay visible: {}",
+            fp.layout
+        );
+        assert!(
+            fp.layout.contains("f=home"),
+            "bottom nav inside root scroll should stay visible: {}",
+            fp.layout
+        );
+        assert!(
+            !fp.layout.contains("order"),
+            "feed content inside root scroll must remain excluded: {}",
+            fp.layout
+        );
+    }
+
+    #[test]
+    fn stable_chrome_fingerprint_keeps_header_inside_non_root_scroll_excluded_and_rejects_interactive_rid(
+    ) {
+        let non_root = stable_chrome_fingerprint(&FingerprintInput {
+            app: "com.example.feed".to_string(),
+            size: Some(FingerprintSize {
+                width: 1080.0,
+                height: 2400.0,
+            }),
+            elements: vec![
+                FingerprintElement {
+                    frame: [0.0, 300.0, 1080.0, 1600.0],
+                    cls: "androidx.recyclerview.widget.RecyclerView".to_string(),
+                    id: Some("com.example.feed:id/card_list".to_string()),
+                    text: None,
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(true),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [0.0, 320.0, 1080.0, 160.0],
+                    cls: "androidx.appcompat.widget.Toolbar".to_string(),
+                    id: Some("com.example.feed:id/card_toolbar".to_string()),
+                    text: None,
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(false),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [32.0, 350.0, 500.0, 80.0],
+                    cls: "android.widget.TextView".to_string(),
+                    id: None,
+                    text: Some("Card Header".to_string()),
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(false),
+                    password: None,
+                },
+            ],
+        });
+        assert_ne!(
+            non_root.title, "Card Header",
+            "toolbar inside a non-root scroll container must remain in_scroll"
+        );
+
+        let interactive_rid = stable_chrome_fingerprint(&FingerprintInput {
+            app: "com.example.feed".to_string(),
+            size: Some(FingerprintSize {
+                width: 1080.0,
+                height: 2400.0,
+            }),
+            elements: vec![
+                FingerprintElement {
+                    frame: [0.0, 0.0, 1080.0, 2400.0],
+                    cls: "android.widget.ScrollView".to_string(),
+                    id: None,
+                    text: None,
+                    desc: None,
+                    interactive: Some(false),
+                    scrollable: Some(true),
+                    password: None,
+                },
+                FingerprintElement {
+                    frame: [0.0, 120.0, 1080.0, 140.0],
+                    cls: "android.widget.Button".to_string(),
+                    id: Some("com.example.feed:id/action_bar".to_string()),
+                    text: Some("Promo".to_string()),
+                    desc: None,
+                    interactive: Some(true),
+                    scrollable: Some(false),
+                    password: None,
+                },
+            ],
+        });
+        assert!(
+            !interactive_rid.layout.contains("promo"),
+            "interactive button with action_bar RID must not exempt itself from root scroll: {}",
+            interactive_rid.layout
         );
     }
 }

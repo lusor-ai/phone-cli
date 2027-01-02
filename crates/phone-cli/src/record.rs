@@ -1559,6 +1559,9 @@ fn contains_sensitive_field_keyword(raw: &str) -> bool {
 }
 
 fn is_password_element(el: &InteractElement) -> bool {
+    if el.password == Some(true) {
+        return true;
+    }
     let role = short_role(&el.class);
     if role == "password" {
         return true;

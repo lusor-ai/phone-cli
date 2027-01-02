@@ -23,8 +23,8 @@ Native iOS 27+ accessibility tree reading and HID touch and keyboard input are c
 
 ### Host prerequisites
 
-- **macOS.** No extra system service is required. Prebuilt npm `v0.7.10` binaries ship for Apple Silicon (`arm64`) and Intel (`x64`).
-- **Linux.** Install and start `usbmuxd` for USB discovery and initial pairing. Wi-Fi and Tailscale work over standard network access once paired. Prebuilt npm `v0.7.10` binaries ship for `x64`; build from source with Rust on `arm64`.
+- **macOS.** No extra system service is required. Prebuilt npm `v0.7.11` binaries ship for Apple Silicon (`arm64`) and Intel (`x64`).
+- **Linux.** Install and start `usbmuxd` for USB discovery and initial pairing. Wi-Fi and Tailscale work over standard network access once paired. Prebuilt npm `v0.7.11` binaries ship for `x64`; build from source with Rust on `arm64`.
 
 ```bash
 # Debian or Ubuntu
@@ -32,7 +32,7 @@ sudo apt update && sudo apt install -y usbmuxd
 sudo systemctl enable --now usbmuxd
 ```
 
-- **Windows.** Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so the Apple Mobile Device Service runs for USB discovery. Wi-Fi and Tailscale work over standard network access once paired. Prebuilt npm `v0.7.10` binaries ship for `x64` via `npm install -g phone-cli` or `npx -y phone-cli`.
+- **Windows.** Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so the Apple Mobile Device Service runs for USB discovery. Wi-Fi and Tailscale work over standard network access once paired. Prebuilt npm `v0.7.11` binaries ship for `x64` via `npm install -g phone-cli` or `npx -y phone-cli`.
 
 ### First-time iPhone setup
 

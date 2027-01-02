@@ -24,7 +24,7 @@ Both `phone` and `phone-cli` invoke the same binary. You can also download the p
 Current distribution caveats:
 
 - **Homebrew tap:** `lusor-ai/tap/phone-cli` is private for now, so `brew install lusor-ai/tap/phone-cli` is not publicly available yet. Use `npx -y phone-cli`, `npm install -g phone-cli`, `install.sh`, or the GitHub Releases archives above.
-- **Linux `arm64`:** Prebuilt `v0.7.10` GitHub Release archives ship for macOS (`arm64`, `x64`), Linux (`x64`), and Windows (`x64`). Build from source with Rust on Linux (`arm64`).
+- **Linux `arm64`:** Prebuilt `v0.7.11` GitHub Release archives ship for macOS (`arm64`, `x64`), Linux (`x64`), and Windows (`x64`). Build from source with Rust on Linux (`arm64`).
 
 Native zero-Xcode iOS 27+ control is built directly into the single `phone` binary with no separate driver install required (`PHONE_IOS_DRIVER_BIN` remains available as an optional override). On Apple Silicon Macs, `phone devices` also auto-discovers running `vphone-cli` 3.x VMs from `~/.vphone/machines/*/vphone.sock` (or connects via `--vphone-sock <path>` or loopback `--vphone-url http://127.0.0.1:<port>`) with Full SIP enabled and zero Xcode. On macOS, `phone wda setup` and `phone wda start` (or `--simulator`) automatically configure and launch Lusor's `apps/ios-wda` runner for pre-iOS 27 iPhones and booted Simulators using built-in `usbmuxd` port forwarding; `--wda-url <url>` connects to Lusor's `apps/ios-wda` runner (which exposes `/state` and `/inputs/launch`, not stock Appium WebDriverAgent) over an isolated tunnel, USB `iproxy`, or Simulator. Over `adb`, `phone devices` and `phone doctor` also detect Android TV, Fire TV, and Wear OS form factors automatically.
 
@@ -73,7 +73,7 @@ Log out and back in if you just added your user to `plugdev`, then reconnect the
 
 ### Windows
 
-Prebuilt Windows `x64` binaries (`x86_64-pc-windows-msvc.zip`) ship in `v0.7.10` GitHub Releases and install automatically via `npm install -g phone-cli` or `npx -y phone-cli`.
+Prebuilt Windows `x64` binaries (`x86_64-pc-windows-msvc.zip`) ship in `v0.7.11` GitHub Releases and install automatically via `npm install -g phone-cli` or `npx -y phone-cli`.
 
 - **Runtime:** Node.js 22 or newer (for npm/npx).
 - **iPhone (iOS 27+):** Native iOS 27+ control is built directly into the single `phone` binary (with optional `PHONE_IOS_DRIVER_BIN` override). Install **Apple Devices** from the Microsoft Store (or Apple Mobile Device Support via iTunes for Windows) so Windows runs the Apple Mobile Device Service for USB discovery. Wi-Fi and Tailscale connections work over standard network access once paired.

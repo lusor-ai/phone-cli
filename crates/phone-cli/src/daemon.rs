@@ -33,7 +33,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 
 use lusor_drivers::interact::{
     Frame, InteractBackend, InteractElement, InteractEngine, Point, RawScreen, Selector,
-    SnapshotScreen, Target,
+    SnapshotScreen, TapFocus, Target,
 };
 use lusor_drivers::uiautomator::ScreenSize;
 use lusor_format::Platform;
@@ -225,6 +225,10 @@ impl InteractBackend for BoxedWarmBackend {
         self.inner.tap(point)
     }
 
+    fn tap_text_field(&mut self, point: Point, humanize: bool) -> Result<Option<TapFocus>, String> {
+        self.inner.tap_text_field(point, humanize)
+    }
+
     fn tap_with_hold(&mut self, point: Point, hold_ms: u32) -> Result<bool, String> {
         self.inner.tap_with_hold(point, hold_ms)
     }
@@ -248,6 +252,14 @@ impl InteractBackend for BoxedWarmBackend {
 
     fn type_text_humanized(&mut self, text: &str, clear: bool) -> Result<(), String> {
         self.inner.type_text_humanized(text, clear)
+    }
+
+    fn append_to_field(&mut self, point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        self.inner.append_to_field(point, frame, text)
+    }
+
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        self.inner.move_caret_to_end(frame)
     }
 
     fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
@@ -993,6 +1005,8 @@ enum DaemonOpWire {
         target: Option<DaemonTargetWire>,
         clear: bool,
         submit: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        verify: bool,
     },
     SwipeCoords {
         start: Point,
@@ -3311,6 +3325,7 @@ fn execute_op_on_warm_session(
             target,
             clear,
             submit,
+            verify,
         } => {
             let screen = active_screen_size(&session.engine);
             let spec = TypeSpec {
@@ -3318,6 +3333,7 @@ fn execute_op_on_warm_session(
                 target: target.map(Into::into),
                 clear,
                 submit,
+                verify,
             };
             let out = crate::backend::execute_engine_type_with_humanize(
                 &mut session.engine,
@@ -4095,62 +4111,7 @@ fn parse_legacy_snapshot_json(
         })?;
     let mut elements = Vec::with_capacity(raw_elements.len());
     for item in raw_elements {
-        let frame_arr = item
-            .get("frame")
-            .and_then(Value::as_array)
-            .filter(|a| a.len() == 4)
-            .ok_or_else(|| {
-                CliError::runtime(
-                    "daemon_error",
-                    "daemon snapshot element missing valid 4-element frame",
-                )
-            })?;
-        let mut frame = [0i32; 4];
-        for (slot, raw) in frame.iter_mut().zip(frame_arr.iter()) {
-            *slot = raw
-                .as_i64()
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(|| {
-                    CliError::runtime(
-                        "daemon_error",
-                        "daemon snapshot element frame contains non-integer coordinate",
-                    )
-                })?;
-        }
-        elements.push(InteractElement {
-            r#ref: item
-                .get("ref")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            frame,
-            text: item
-                .get("text")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            desc: item
-                .get("desc")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            id: item
-                .get("res")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            class: item
-                .get("class")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            value: item
-                .get("value")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            range: None,
-            checked: item.get("checked").and_then(Value::as_bool),
-            selected: item.get("selected").and_then(Value::as_bool),
-            disabled: item.get("disabled").and_then(Value::as_bool),
-            focused: item.get("focused").and_then(Value::as_bool),
-            clickable: false,
-        });
+        elements.push(parse_legacy_snapshot_element(item)?);
     }
     Ok(SnapshotScreen {
         seq,
@@ -4158,6 +4119,71 @@ fn parse_legacy_snapshot_json(
         app,
         elements,
         formatted: None,
+    })
+}
+
+fn parse_legacy_snapshot_element(item: &Value) -> Result<InteractElement, CliError> {
+    let frame_arr = item
+        .get("frame")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() == 4)
+        .ok_or_else(|| {
+            CliError::runtime(
+                "daemon_error",
+                "daemon snapshot element missing valid 4-element frame",
+            )
+        })?;
+    let mut frame = [0i32; 4];
+    for (slot, raw) in frame.iter_mut().zip(frame_arr.iter()) {
+        *slot = raw
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| {
+                CliError::runtime(
+                    "daemon_error",
+                    "daemon snapshot element frame contains non-integer coordinate",
+                )
+            })?;
+    }
+    Ok(InteractElement {
+        r#ref: item
+            .get("ref")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        frame,
+        text: item
+            .get("text")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        desc: item
+            .get("desc")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        id: item
+            .get("res")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        class: item
+            .get("class")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        value: item
+            .get("value")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        range: None,
+        checked: item.get("checked").and_then(Value::as_bool),
+        selected: item.get("selected").and_then(Value::as_bool),
+        disabled: item.get("disabled").and_then(Value::as_bool),
+        focused: item.get("focused").and_then(Value::as_bool),
+        password: item.get("password").and_then(Value::as_bool),
+        scrollable: item.get("scrollable").and_then(Value::as_bool),
+        hint: item
+            .get("hint")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        clickable: false,
     })
 }
 
@@ -4232,6 +4258,7 @@ fn command_to_daemon_op(command: &CliCommand) -> Option<DaemonOpWire> {
             target: spec.target.as_ref().map(DaemonTargetWire::from),
             clear: spec.clear,
             submit: spec.submit,
+            verify: spec.verify,
         }),
         CliCommand::Swipe(SwipeSpec::Coords {
             start,
@@ -4485,6 +4512,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn daemon_snapshot_wire_omits_raw_screen_by_default_and_roundtrips_clickable_flags() {
         let normal_op = DaemonOpWire::Snapshot {
             interactive: true,
@@ -4556,6 +4584,9 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -4571,6 +4602,9 @@ mod tests {
                     selected: Some(true),
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: true,
                 },
             ],

@@ -2046,6 +2046,12 @@ pub fn run_cloud_long_tap(
 ///
 /// Returns [`CliError`] on stale ref, auth, or Cloud API failure.
 pub fn run_cloud_type(global: &GlobalOptions, spec: &TypeSpec) -> Result<CommandOutput, CliError> {
+    if spec.verify {
+        return Err(CliError::bad_request(
+            "unsupported",
+            "--verify is not available with --cloud",
+        ));
+    }
     let actions = build_cloud_type_actions(spec);
     let (status, session) = dispatch_cloud_direct(global, actions)?;
     Ok(CommandOutput::ok(

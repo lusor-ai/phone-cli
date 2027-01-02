@@ -47,9 +47,9 @@ phone snapshot
 
 사전 빌드된 npm 및 GitHub Release 바이너리는 macOS(`arm64`, `x64`), Linux(`x64`), Windows(`x64`)를 지원합니다. Linux(`arm64`)는 Rust로 소스에서 빌드해야 합니다(`git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli`).
 
-## v0.7.10에 포함된 기능
+## v0.7.11에 포함된 기능
 
-[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)의 `phone-cli` `v0.7.10`는 28개의 플랫 CLI 명령어 전체, `--format <compact|markdown|json>`(별칭 `md`), 내장 스킬 파일 4개, MCP 도구 이름 16개(stdio 및 루프백 Streamable HTTP)를 제공합니다.
+[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli)의 `phone-cli` `v0.7.11`는 28개의 플랫 CLI 명령어 전체, `--format <compact|markdown|json>`(별칭 `md`), 내장 스킬 파일 4개, MCP 도구 이름 16개(stdio 및 루프백 Streamable HTTP)를 제공합니다.
 
 - **전용 `phone no-thanks` 명령어 (`v0.7.1`).** 연결된 로컬 iPhone 또는 Android 기기에서 설정 앱 정보 또는 iOS 홈 화면 길게 누르기를 통해 Claude(`com.anthropic.claude`)를 제거하고 삭제를 검증합니다(25개 이상 언어와 다중 페이지 SpringBoard 지원, 모호한 상태에서는 안전하게 거부; 직접 OS 제거는 `--direct` / `--confirm`으로 명시 확인).
 

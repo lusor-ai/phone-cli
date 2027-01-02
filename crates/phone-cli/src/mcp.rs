@@ -43,10 +43,10 @@ use url::Url;
 use crate::backend::png_dimensions;
 use crate::browser_bridge::{is_allowed_ws_origin, is_valid_loopback_host};
 use crate::cli::{
-    normalize_press_key_name, BrowserProtocol, CdpAction, Command, DevicesAction, Direction,
-    DoctorTarget, GlobalOptions, LongTapSpec, MapAction, MapInput, MapShowFormat, McpClient,
-    OutputFormat, SnapshotReadMode, SnapshotScreenshotSpec, SnapshotSomSpec, SwipeSpec, TapSpec,
-    TargetPlatform, TypeSpec, VERSION,
+    normalize_press_key_name, validate_ref_syntax, BrowserProtocol, CdpAction, Command,
+    DevicesAction, Direction, DoctorTarget, GlobalOptions, LongTapSpec, MapAction, MapInput,
+    MapShowFormat, McpClient, OutputFormat, SnapshotReadMode, SnapshotScreenshotSpec,
+    SnapshotSomSpec, SwipeSpec, TapSpec, TargetPlatform, TypeSpec, VERSION,
 };
 use crate::dispatch_command;
 use crate::lease::validate_wait_secs;
@@ -2116,21 +2116,41 @@ fn parse_mcp_tap_command(args: &Value) -> Result<Command, CliError> {
     }
 }
 
+fn parse_mcp_ref(args: &Value) -> Result<Option<Target>, CliError> {
+    // INVARIANT: a malformed generation must never turn a guarded action into a bare ref.
+    let seq = args
+        .get("seq")
+        .map(|value| {
+            value.as_u64().ok_or_else(|| {
+                CliError::bad_request("bad_request", "seq must be a non-negative integer")
+            })
+        })
+        .transpose()?;
+    let Some(reference) = args.get("ref").and_then(Value::as_str) else {
+        if seq.is_some() {
+            return Err(CliError::bad_request(
+                "bad_request",
+                "seq requires a ref target",
+            ));
+        }
+        return Ok(None);
+    };
+    validate_ref_syntax(reference, seq)?;
+    Ok(Some(Target::Ref {
+        r#ref: reference.to_string(),
+        seq,
+    }))
+}
+
 fn parse_mcp_tap(args: &Value) -> Result<TapSpec, CliError> {
-    let seq = args.get("seq").and_then(Value::as_u64);
+    if let Some(target) = parse_mcp_ref(args)? {
+        return Ok(TapSpec { target });
+    }
     let index = args
         .get("index")
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok());
 
-    if let Some(r) = args.get("ref").and_then(Value::as_str) {
-        return Ok(TapSpec {
-            target: Target::Ref {
-                r#ref: r.to_string(),
-                seq,
-            },
-        });
-    }
     if let (Some(x), Some(y)) = (
         args.get("x").and_then(Value::as_i64),
         args.get("y").and_then(Value::as_i64),
@@ -2179,23 +2199,20 @@ fn parse_mcp_tap(args: &Value) -> Result<TapSpec, CliError> {
 fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
     let text = args
         .get("text")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| CliError::bad_request("bad_request", "text is required"))?
+        .filter(|value| !value.is_null())
+        .map_or(Some(""), Value::as_str)
+        .ok_or_else(|| CliError::bad_request("bad_request", "text must be a string"))?
         .to_string();
     let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
     let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
-    let seq = args.get("seq").and_then(Value::as_u64);
+    let verify = args.get("verify").and_then(Value::as_bool).unwrap_or(false);
     let index = args
         .get("index")
         .and_then(Value::as_u64)
         .and_then(|n| usize::try_from(n).ok());
 
-    let target = if let Some(r) = args.get("ref").and_then(Value::as_str) {
-        Some(Target::Ref {
-            r#ref: r.to_string(),
-            seq,
-        })
+    let target = if let Some(target) = parse_mcp_ref(args)? {
+        Some(target)
     } else if let Some(sel_text) = args.get("targetText").and_then(Value::as_str) {
         let mut sel = Selector::text(sel_text);
         if let Some(i) = index {
@@ -2217,12 +2234,25 @@ fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
     } else {
         None
     };
+    if text.is_empty() && !clear {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "text is required unless clear is true",
+        ));
+    }
+    if text.is_empty() && verify {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "verify needs text to check, so it cannot be used to clear a field",
+        ));
+    }
 
     Ok(TypeSpec {
         text,
         target,
         clear,
         submit,
+        verify,
     })
 }
 
@@ -2577,7 +2607,7 @@ pub fn mcp_tool_definitions_with_options(
                 "type": "object",
                 "properties": {
                     "ref": { "type": "string" },
-                    "seq": { "type": "integer" },
+                    "seq": { "type": "integer", "minimum": 0, "description": "Snapshot generation for ref. Use the seq returned with that ref." },
                     "x": { "type": "integer" },
                     "y": { "type": "integer" },
                     "text": { "type": "string" },
@@ -2598,20 +2628,20 @@ pub fn mcp_tool_definitions_with_options(
         ),
         tool_def(
             "phone_type",
-            "Type text into the focused field or a target element by ref or selector.",
+            "Type text into the focused field or a target element by ref or selector. With clear true, text may be empty or omitted to clear the field only.",
             json!({
                 "type": "object",
-                "required": ["text"],
                 "properties": {
-                    "text": { "type": "string" },
+                    "text": { "type": "string", "description": "Text to type. Required unless clear is true." },
                     "ref": { "type": "string" },
-                    "seq": { "type": "integer" },
+                    "seq": { "type": "integer", "minimum": 0, "description": "Snapshot generation for ref. Use the seq returned with that ref." },
                     "targetText": { "type": "string" },
                     "desc": { "type": "string" },
                     "res": { "type": "string" },
                     "index": { "type": "integer" },
-                    "clear": { "type": "boolean" },
+                    "clear": { "type": "boolean", "description": "Clear the field before typing. With empty or omitted text, clear only." },
                     "submit": { "type": "boolean" },
+                    "verify": { "type": "boolean", "description": "Read the screen after typing and fail with type_unverified, before submit, when the target field does not show the text (default false)." },
                     "humanize": { "type": "boolean", "description": "Use natural per-chunk typing cadence (default false)." },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": platform_enum },

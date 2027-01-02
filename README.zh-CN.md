@@ -49,9 +49,9 @@ phone snapshot
 
 预编译的 npm 与 GitHub Release 二进制包覆盖 macOS（`arm64`、`x64`）、Linux（`x64`）和 Windows（`x64`）。Linux（`arm64`）需要用 Rust 从源码编译（`git clone https://github.com/lusor-ai/phone-cli && cd phone-cli/crates && cargo build --release -p phone-cli`）。
 
-## v0.7.10 包含的特性
+## v0.7.11 包含的特性
 
-[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) 上的 `phone-cli` `v0.7.10` 包含全部 28 个扁平 CLI 命令、`--format <compact|markdown|json>`（别名 `md`）、全部 4 个内置技能文件，以及全部 16 个 MCP 工具名（通过 stdio 或本地回环 Streamable HTTP 提供）：
+[github.com/lusor-ai/phone-cli](https://github.com/lusor-ai/phone-cli) 上的 `phone-cli` `v0.7.11` 包含全部 28 个扁平 CLI 命令、`--format <compact|markdown|json>`（别名 `md`）、全部 4 个内置技能文件，以及全部 16 个 MCP 工具名（通过 stdio 或本地回环 Streamable HTTP 提供）：
 
 - **专用的 `phone no-thanks` 命令（`v0.7.1`）。** 可从选定的本地 iPhone 或 Android 设备卸载 Claude（`com.anthropic.claude`）：Android 走系统设置的应用信息页，iOS 走主屏幕长按，支持跨 25 种以上语言的多页查找，并带有严格的身份校验与安全拒止；卸载后会验证是否已移除。传入 `--direct`（`--confirm`）可直接执行系统级卸载。
 

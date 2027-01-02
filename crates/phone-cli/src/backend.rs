@@ -22,9 +22,10 @@ use lusor_drivers::humanize::{
     SwipeWaypoint, MAX_DEX_HUMANIZED_TYPE_CHARS, SWIPE_CATCH_MAX_DURATION_MS,
 };
 use lusor_drivers::interact::{
-    is_android_ime_element, is_chrome_or_ime_only_screen, run_guarded_host_swipe_catch,
-    FillDispatch, Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point,
-    RawScreen, SnapshotScreen, Target,
+    check_fill, is_android_ime_element, is_chrome_or_ime_only_screen, run_guarded_host_swipe_catch,
+    FillCheck, FillCheckTarget, FillDispatch, Frame, InteractBackend, InteractElement,
+    InteractEngine, InteractError, Point, RawScreen, ResolvedTarget, SnapshotScreen, TapFocus,
+    Target,
 };
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use lusor_drivers::wda::{format_rect, WdaStatus};
@@ -51,7 +52,8 @@ use crate::device_aliases::{
     ResolvableDevice,
 };
 use crate::direct_adb::{
-    direct_adb_env_enabled, is_wireless_adb_target, list_usb_devices as list_direct_adb_usb,
+    direct_adb_env_enabled, is_wireless_adb_target,
+    list_usb_devices_without_endpoint_probe as list_direct_adb_usb,
     pair_wireless as direct_adb_pair_wireless, probe_direct_adb_doctor, probe_usb_readiness,
     AdbKeyPair, DirectAdbError, DirectAdbSession, DirectUsbAdbDevice, DirectUsbReadiness,
 };
@@ -647,12 +649,28 @@ fn swipe_safe_inclusive_rect(screen: ScreenSize) -> Option<InclusiveRect> {
     Some((min_x, min_y, max_x, max_y))
 }
 
-fn is_known_scroll_container_class(class: &str) -> bool {
-    let trimmed = class.trim();
-    if trimmed.is_empty() {
+const MIN_SCROLL_CONTAINER_AXIS_PCT: i64 = 15;
+
+fn is_horizontal_only_scroll_class(lower: &str) -> bool {
+    lower.contains("horizontalscrollview") || lower.contains("viewpager")
+}
+
+fn is_vertical_only_scroll_class(lower: &str) -> bool {
+    if lower.contains("nestedscrollview")
+        || (lower.contains('.') && lower.contains("scrollview") && !lower.contains("horizontal"))
+        || lower.contains("listview")
+        || lower.contains("tableview")
+    {
+        return true;
+    }
+    let simple = lower.rsplit(['.', '$']).next().unwrap_or(lower);
+    matches!(simple, "table" | "xcuielementtypetable")
+}
+
+fn is_known_scroll_container_class(lower: &str) -> bool {
+    if lower.is_empty() {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
     if lower.contains("scrollview")
         || lower.contains("recyclerview")
         || lower.contains("listview")
@@ -665,7 +683,7 @@ fn is_known_scroll_container_class(class: &str) -> bool {
     {
         return true;
     }
-    let simple = lower.rsplit(['.', '$']).next().unwrap_or(&lower);
+    let simple = lower.rsplit(['.', '$']).next().unwrap_or(lower);
     matches!(simple, "table" | "xcuielementtypetable")
 }
 
@@ -673,25 +691,59 @@ fn element_is_scroll_container(
     el: &InteractElement,
     idx: usize,
     chrome_flags: Option<&[(bool, bool)]>,
+    direction: Direction,
 ) -> bool {
-    let flagged = chrome_flags
-        .and_then(|flags| flags.get(idx).copied())
-        .is_some_and(|(scrollable, _)| scrollable);
-    flagged || is_known_scroll_container_class(&el.class)
+    let lower = el.class.trim().to_ascii_lowercase();
+    match direction {
+        Direction::Up | Direction::Down => {
+            if is_horizontal_only_scroll_class(&lower) {
+                return false;
+            }
+        }
+        Direction::Left | Direction::Right => {
+            if is_vertical_only_scroll_class(&lower) {
+                return false;
+            }
+        }
+    }
+    let flagged = el.scrollable == Some(true)
+        || chrome_flags
+            .and_then(|flags| flags.get(idx).copied())
+            .is_some_and(|(scrollable, _)| scrollable);
+    flagged || is_known_scroll_container_class(&lower)
 }
 
-/// Largest visible explicit scrollable whose on-screen bounds overlap the screen center band.
-fn best_cached_scroll_container(screen: &SnapshotScreen, size: ScreenSize) -> Option<Frame> {
+fn meets_min_scroll_axis_extent(visible: Frame, size: ScreenSize, direction: Direction) -> bool {
+    match direction {
+        Direction::Up | Direction::Down => {
+            i64::from(visible[3]) * 100 >= i64::from(size.height) * MIN_SCROLL_CONTAINER_AXIS_PCT
+        }
+        Direction::Left | Direction::Right => {
+            i64::from(visible[2]) * 100 >= i64::from(size.width) * MIN_SCROLL_CONTAINER_AXIS_PCT
+        }
+    }
+}
+
+/// Largest visible explicit scrollable whose on-screen bounds overlap the screen center band
+/// and cover at least 15% of the screen along the requested scroll axis.
+fn best_cached_scroll_container(
+    screen: &SnapshotScreen,
+    size: ScreenSize,
+    direction: Direction,
+) -> Option<Frame> {
     let chrome_flags = crate::map::parse_formatted_chrome_flags(screen);
     let center_band = screen_center_band(size)?;
     let mut best: Option<(i64, Frame)> = None;
     for (idx, el) in screen.elements.iter().enumerate() {
-        if !element_is_scroll_container(el, idx, chrome_flags.as_deref()) {
+        if !element_is_scroll_container(el, idx, chrome_flags.as_deref(), direction) {
             continue;
         }
         let Some(visible) = visible_frame_on_screen(el.frame, size) else {
             continue;
         };
+        if !meets_min_scroll_axis_extent(visible, size, direction) {
+            continue;
+        }
         let Some(visible_rect) = frame_inclusive_rect(visible) else {
             continue;
         };
@@ -1200,6 +1252,25 @@ impl InteractBackend for LocalAdbBackend {
         client.tap(point.x, point.y).map_err(|e| e.to_string())
     }
 
+    fn tap_text_field(&mut self, point: Point, humanize: bool) -> Result<Option<TapFocus>, String> {
+        if point.x < 0 || point.y < 0 {
+            return Ok(None);
+        }
+        let Some(dex) = self.ensure_dex() else {
+            return Ok(None);
+        };
+        if humanize && !dex.supports_humanize() {
+            return Ok(None);
+        }
+        match dex.tap_awaiting_focus(point.x, point.y, humanize) {
+            Ok(focus) => Ok(Some(focus)),
+            Err(err) => {
+                self.handle_dex_mutation_err("tap", &err)?;
+                Ok(None)
+            }
+        }
+    }
+
     fn tap_humanized(
         &mut self,
         point: Point,
@@ -1342,6 +1413,20 @@ impl InteractBackend for LocalAdbBackend {
             self.type_text(&step.chunk, clear && idx == 0)?;
         }
         Ok(())
+    }
+
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        if self.dex.as_ref().is_some_and(|dex| dex.saw_empty(frame)) {
+            return Ok(());
+        }
+        if self.is_direct_adb() {
+            let sess = self.ensure_direct_session()?;
+            return sess.move_caret_to_end().map_err(|e| e.to_string());
+        }
+        let AdbTransportMode::System(client) = &self.transport else {
+            return Err("missing Android client".to_string());
+        };
+        client.move_caret_to_end().map_err(|e| e.to_string())
     }
 
     fn set_value(&mut self, _frame: Frame, _value: &str) -> Result<(), String> {
@@ -1767,6 +1852,18 @@ impl InteractBackend for LocalIosBackend {
         }
         validate_text(text).map_err(|e| e.to_string())?;
         self.inner.type_text(self.device.as_deref(), text, clear)
+    }
+
+    fn append_to_field(&mut self, _point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        validate_text(text).map_err(|e| e.to_string())?;
+        let Some(client) = &self.wda_client else {
+            return Ok(false);
+        };
+        let rect = format_rect(frame[0], frame[1], frame[2], frame[3]);
+        client
+            .append_text(&rect, text)
+            .map(|_| true)
+            .map_err(|e| e.to_string())
     }
 
     fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
@@ -5195,6 +5292,11 @@ impl InteractBackend for LocalEngineBackend {
         self.inner.tap(point)
     }
 
+    fn tap_text_field(&mut self, point: Point, humanize: bool) -> Result<Option<TapFocus>, String> {
+        self.check_active_lease()?;
+        self.inner.tap_text_field(point, humanize)
+    }
+
     fn tap_with_hold(&mut self, point: Point, hold_ms: u32) -> Result<bool, String> {
         self.check_active_lease()?;
         self.inner.tap_with_hold(point, hold_ms)
@@ -5223,6 +5325,16 @@ impl InteractBackend for LocalEngineBackend {
     fn type_text_humanized(&mut self, text: &str, clear: bool) -> Result<(), String> {
         self.check_active_lease()?;
         self.inner.type_text_humanized(text, clear)
+    }
+
+    fn append_to_field(&mut self, point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        self.check_active_lease()?;
+        self.inner.append_to_field(point, frame, text)
+    }
+
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        self.check_active_lease()?;
+        self.inner.move_caret_to_end(frame)
     }
 
     fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
@@ -5548,6 +5660,16 @@ impl InteractBackend for BoxedLocalBackend {
         }
     }
 
+    fn tap_text_field(&mut self, point: Point, humanize: bool) -> Result<Option<TapFocus>, String> {
+        match self {
+            Self::Android(b) => b.tap_text_field(point, humanize),
+            Self::Ios(b) => b.tap_text_field(point, humanize),
+            Self::Vphone(b) => b.tap_text_field(point, humanize),
+            Self::X86sim(b) => b.tap_text_field(point, humanize),
+            Self::MacOs(b) => b.tap_text_field(point, humanize),
+        }
+    }
+
     fn tap_with_hold(&mut self, point: Point, hold_ms: u32) -> Result<bool, String> {
         match self {
             Self::Android(b) => b.tap_with_hold(point, hold_ms),
@@ -5590,6 +5712,26 @@ impl InteractBackend for BoxedLocalBackend {
             Self::Vphone(b) => b.type_text(text, clear),
             Self::X86sim(b) => b.type_text(text, clear),
             Self::MacOs(b) => b.type_text(text, clear),
+        }
+    }
+
+    fn append_to_field(&mut self, point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        match self {
+            Self::Android(b) => b.append_to_field(point, frame, text),
+            Self::Ios(b) => b.append_to_field(point, frame, text),
+            Self::Vphone(b) => b.append_to_field(point, frame, text),
+            Self::X86sim(b) => b.append_to_field(point, frame, text),
+            Self::MacOs(b) => b.append_to_field(point, frame, text),
+        }
+    }
+
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        match self {
+            Self::Android(b) => b.move_caret_to_end(frame),
+            Self::Ios(b) => b.move_caret_to_end(frame),
+            Self::Vphone(b) => b.move_caret_to_end(frame),
+            Self::X86sim(b) => b.move_caret_to_end(frame),
+            Self::MacOs(b) => b.move_caret_to_end(frame),
         }
     }
 
@@ -5890,6 +6032,24 @@ pub fn map_interact_error(err: InteractError) -> CliError {
             }
         }
         InteractError::InvalidFrame(msg) => CliError::runtime("invalid_frame", msg),
+        InteractError::FocusKept(frame) => {
+            let holder = match frame {
+                Some([x, y, w, h]) if w > 0 && h > 0 => {
+                    format!("the field at [{x}, {y}, {w}, {h}]")
+                }
+                Some(_) => "a field that is off screen".to_string(),
+                None => "another field".to_string(),
+            };
+            CliError::runtime(
+                "not_focused",
+                format!(
+                    "the tap did not move input focus to the target; {holder} kept it, so nothing was typed or cleared"
+                ),
+            )
+            .with_hint(
+                "A tap that lands while a list still settles after a scroll only stops the list. Run the same command again. To type into the field that has focus, run `phone type` with no target.",
+            )
+        }
         InteractError::Unsupported(msg) => CliError::bad_request("unsupported", msg),
         InteractError::Driver(msg) => map_ios_driver_error("driver_error", msg),
     }
@@ -6050,6 +6210,14 @@ pub fn execute_engine_tap<B: InteractBackend>(
     execute_engine_tap_with_humanize(engine, spec, false)
 }
 
+fn nav_bar_tap_warning(resolved: &ResolvedTarget) -> Option<String> {
+    let [nx, ny, nw, nh] = resolved.nav_bar_frame?;
+    Some(format!(
+        "tap point ({}, {}) falls inside the Android navigation bar ([{nx}, {ny}, {nw}, {nh}]); the system bar may absorb this tap. Scroll the target above the navigation bar and retry.",
+        resolved.point.x, resolved.point.y
+    ))
+}
+
 /// Runs `tap` on an [`InteractEngine`] with optional natural touch motion (`humanize`).
 ///
 /// # Errors
@@ -6072,12 +6240,16 @@ pub fn execute_engine_tap_with_humanize<B: InteractBackend>(
         let resolved = engine.tap(&spec.target).map_err(map_interact_error)?;
         (resolved, None)
     };
+    let warning = nav_bar_tap_warning(&resolved);
     let label = match &spec.target {
         Target::Ref { r#ref, .. } => resolved.r#ref.clone().unwrap_or_else(|| r#ref.clone()),
         Target::Coords(p) => format!("({}, {})", p.x, p.y),
         Target::Selector(sel) => format!("{} \"{}\"", sel.kind.as_str(), sel.value),
     };
-    let text = format!("ok: tapped {label}");
+    let mut text = format!("ok: tapped {label}");
+    if let Some(warn) = &warning {
+        let _ = write!(text, "\nwarning: {warn}");
+    }
     let mut payload = json!({
         "action": "tap",
         "x": resolved.point.x,
@@ -6091,6 +6263,9 @@ pub fn execute_engine_tap_with_humanize<B: InteractBackend>(
             payload["holdMs"] = json!(ms);
         }
         payload["holdApplied"] = json!(hold_applied);
+    }
+    if let Some(warn) = &warning {
+        payload["warning"] = json!(warn);
     }
     Ok(CommandOutput::ok(text, payload))
 }
@@ -6108,6 +6283,7 @@ pub fn execute_engine_long_tap<B: InteractBackend>(
     let resolved = engine
         .resolve_target(&spec.target)
         .map_err(map_interact_error)?;
+    let warning = nav_bar_tap_warning(&resolved);
     engine
         .swipe(resolved.point, resolved.point, spec.duration_ms)
         .map_err(map_interact_error)?;
@@ -6116,18 +6292,22 @@ pub fn execute_engine_long_tap<B: InteractBackend>(
         Target::Coords(p) => format!("({}, {})", p.x, p.y),
         Target::Selector(sel) => format!("{} \"{}\"", sel.kind.as_str(), sel.value),
     };
-    let text = format!("ok: long-tapped {label} ({}ms)", spec.duration_ms);
-    Ok(CommandOutput::ok(
-        text,
-        json!({
-            "action": "longTap",
-            "x": resolved.point.x,
-            "y": resolved.point.y,
-            "durationMs": spec.duration_ms,
-            "ref": resolved.r#ref,
-            "label": resolved.semantic_label,
-        }),
-    ))
+    let mut text = format!("ok: long-tapped {label} ({}ms)", spec.duration_ms);
+    if let Some(warn) = &warning {
+        let _ = write!(text, "\nwarning: {warn}");
+    }
+    let mut payload = json!({
+        "action": "longTap",
+        "x": resolved.point.x,
+        "y": resolved.point.y,
+        "durationMs": spec.duration_ms,
+        "ref": resolved.r#ref,
+        "label": resolved.semantic_label,
+    });
+    if let Some(warn) = &warning {
+        payload["warning"] = json!(warn);
+    }
+    Ok(CommandOutput::ok(text, payload))
 }
 
 /// Runs `type` (direct or targeted `fill`) on an [`InteractEngine`], optionally submitting with Enter.
@@ -6157,6 +6337,21 @@ pub fn execute_engine_type_with_humanize<B: InteractBackend>(
 }
 
 const UNFOCUSED_TYPE_WARNING: &str = "no element was focused in the last snapshot; keystrokes may be ignored. Target a field with --ref (e.g. phone type --ref <ref> \"<text>\").";
+
+const KEPT_TEXT_WARNING: &str = "the field already had text, and the new text was added to it. Read the field before you submit, or type with --clear to replace what was there.";
+
+/// Warns when typing without `clear` lands in an iOS field that already holds text, such as an
+/// unsent draft. iOS reports a field's own text as its value, apart from its placeholder.
+fn kept_text_warning(
+    platform: Platform,
+    field: Option<&lusor_drivers::InteractElement>,
+    clear: bool,
+) -> Option<&'static str> {
+    let appends = platform == Platform::Ios
+        && !clear
+        && field.is_some_and(lusor_drivers::InteractElement::is_filled_text_field);
+    appends.then_some(KEPT_TEXT_WARNING)
+}
 
 fn unfocused_snapshot_warning<B: InteractBackend>(
     engine: &InteractEngine<B>,
@@ -6191,31 +6386,58 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     let mut target_ref: Option<String> = None;
     let mut target_label: Option<String> = None;
     let mut target_point: Option<Point> = None;
-    let mut warning: Option<&'static str> = None;
+    let warning: Option<&'static str>;
+    let mut verified: Option<TypeVerification> = None;
 
     if let Some(target) = &spec.target {
-        let dispatch = if humanize {
-            engine.fill_humanized(target, &spec.text, spec.clear)
-        } else {
-            engine.fill(target, &spec.text, spec.clear)
+        let dispatch = match (humanize, spec.verify) {
+            (true, true) => engine.fill_humanized_with_focus_check(target, &spec.text, spec.clear),
+            (true, false) => engine.fill_humanized(target, &spec.text, spec.clear),
+            (false, true) => engine.fill_with_focus_check(target, &spec.text, spec.clear),
+            (false, false) => engine.fill(target, &spec.text, spec.clear),
         }
         .map_err(map_interact_error)?;
         let resolved = match dispatch {
-            FillDispatch::SetValue { resolved, .. } | FillDispatch::TapAndType { resolved } => {
+            FillDispatch::SetValue { resolved, .. } => {
+                if spec.verify {
+                    verified = Some(TypeVerification::SkippedPickerWheel);
+                }
+                resolved
+            }
+            FillDispatch::TapAndType { resolved } => {
+                if spec.verify {
+                    let check_target = FillCheckTarget::Tapped {
+                        element: resolved.element.as_ref(),
+                        point: resolved.point,
+                    };
+                    verified = Some(verify_typed_text(engine, check_target, &spec.text)?);
+                }
                 resolved
             }
         };
+        warning = kept_text_warning(engine.platform(), resolved.element.as_ref(), spec.clear);
         target_point = Some(resolved.point);
         target_ref = resolved.r#ref;
         target_label = resolved.semantic_label;
     } else {
-        warning = unfocused_snapshot_warning(engine);
+        let focused = engine
+            .active_snapshot()
+            .and_then(|snap| snap.elements.iter().find(|el| el.focused == Some(true)));
+        warning = kept_text_warning(engine.platform(), focused, spec.clear)
+            .or_else(|| unfocused_snapshot_warning(engine));
         if humanize {
             engine.type_text_humanized(&spec.text, spec.clear)
         } else {
             engine.type_text(&spec.text, spec.clear)
         }
         .map_err(map_interact_error)?;
+        if spec.verify {
+            verified = Some(verify_typed_text(
+                engine,
+                FillCheckTarget::Focused,
+                &spec.text,
+            )?);
+        }
     }
 
     if spec.submit {
@@ -6231,6 +6453,9 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     } else {
         "ok: typed text".to_string()
     };
+    if let Some(verification) = &verified {
+        text.push_str(verification.text_suffix());
+    }
     if let Some(warn) = warning {
         let _ = write!(text, "\nwarning: {warn}");
     }
@@ -6248,8 +6473,133 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     if let Some(warn) = warning {
         payload["warning"] = json!(warn);
     }
+    if let Some(verification) = &verified {
+        payload["verify"] = verification.to_json();
+    }
 
     Ok((CommandOutput::ok(text, payload), target_point))
+}
+
+/// Screen reads `phone type --verify` makes before reporting that the text is missing.
+const TYPE_VERIFY_READS: u32 = 3;
+/// Pause between `phone type --verify` reads, so a field that updates a frame late still passes.
+const TYPE_VERIFY_RETRY_MS: u64 = 150;
+
+/// Result of a passing `phone type --verify` check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TypeVerification {
+    /// The target field shows the typed text.
+    Landed { field: Option<String>, seq: u64 },
+    /// The target field is a password field or shows only mask characters, so its text could not
+    /// be read back.
+    Masked { field: Option<String>, seq: u64 },
+    /// The text was set on an iOS picker wheel, which has no text field to read back.
+    SkippedPickerWheel,
+}
+
+impl TypeVerification {
+    const fn text_suffix(&self) -> &'static str {
+        match self {
+            Self::Landed { .. } => " (verified)",
+            Self::Masked { .. } => " (not verified: the field shows only mask characters)",
+            Self::SkippedPickerWheel => " (not verified: picker wheels are not checked)",
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Landed { field, seq } => {
+                json!({ "status": "landed", "field": field, "seq": seq })
+            }
+            Self::Masked { field, seq } => {
+                json!({ "status": "masked", "field": field, "seq": seq })
+            }
+            Self::SkippedPickerWheel => json!({ "status": "skipped", "reason": "picker_wheel" }),
+        }
+    }
+}
+
+/// Reads the screen after typing and checks that `text` shows up in the field it was meant for.
+///
+/// Reads up to [`TYPE_VERIFY_READS`] times, [`TYPE_VERIFY_RETRY_MS`] apart, until the check
+/// passes. The last read stays the active snapshot, so its refs are valid for the next command.
+///
+/// # Errors
+///
+/// Returns `type_unverified` with the fresh snapshot when the text is missing from the target
+/// field, or a driver error when the screen cannot be read.
+fn verify_typed_text<B: InteractBackend>(
+    engine: &mut InteractEngine<B>,
+    target: FillCheckTarget<'_>,
+    text: &str,
+) -> Result<TypeVerification, CliError> {
+    let platform = engine.platform();
+    let mut reads = 0;
+    loop {
+        reads += 1;
+        let screen = engine.state_ref().map_err(map_interact_error)?;
+        let seq = screen.seq;
+        let check = check_fill(platform, target, text, &screen.elements);
+        match check {
+            FillCheck::Landed { field } => return Ok(TypeVerification::Landed { field, seq }),
+            FillCheck::Masked { field } => return Ok(TypeVerification::Masked { field, seq }),
+            failed if reads >= TYPE_VERIFY_READS => {
+                let screen = engine.active_snapshot().cloned();
+                return Err(type_unverified_error(&failed, text, seq, screen));
+            }
+            _ => engine.wait(TYPE_VERIFY_RETRY_MS),
+        }
+    }
+}
+
+fn type_unverified_error(
+    check: &FillCheck,
+    text: &str,
+    seq: u64,
+    screen: Option<SnapshotScreen>,
+) -> CliError {
+    let quote = |value: &str| {
+        const MAX_CHARS: usize = 48;
+        if value.chars().count() <= MAX_CHARS {
+            format!("\"{value}\"")
+        } else {
+            let head: String = value.chars().take(MAX_CHARS - 3).collect();
+            format!("\"{head}...\"")
+        }
+    };
+    let name = |field: &Option<String>| field.clone().unwrap_or_else(|| "field".to_string());
+    let typed = quote(text);
+    let mut message = match check {
+        FillCheck::Missing {
+            field, field_text, ..
+        } => {
+            let shows = field_text
+                .as_deref()
+                .map_or_else(|| "no text".to_string(), quote);
+            format!(
+                "keys were sent, but the target field {} shows {shows}, not {typed}",
+                name(field)
+            )
+        }
+        _ => format!(
+            "keys were sent, but no text field matching the target was found afterwards, so {typed} could not be confirmed"
+        ),
+    };
+    let elsewhere = match check {
+        FillCheck::Missing { elsewhere, .. } | FillCheck::TargetNotFound { elsewhere } => {
+            elsewhere.as_ref()
+        }
+        FillCheck::Landed { .. } | FillCheck::Masked { .. } => None,
+    };
+    if let Some(other) = elsewhere {
+        let _ = write!(message, "; {other} shows the typed text");
+    }
+    let _ = write!(message, " (refs from seq {seq})");
+    let mut err = CliError::runtime("type_unverified", message).with_hint(
+        "check the fields in this snapshot before typing again; --submit was skipped, and typing again without --clear appends",
+    );
+    err.screen = screen.map(Box::new);
+    err
 }
 
 /// Runs `swipe` on an [`InteractEngine`].
@@ -6423,7 +6773,7 @@ pub fn execute_engine_scroll_with_humanize<B: InteractBackend>(
     let (mut start, mut end) = scroll_points_for_direction(direction, screen, amount);
     let mut scroll_container = None;
     if let Some(snapshot) = engine.active_snapshot() {
-        if let Some(container) = best_cached_scroll_container(snapshot, screen) {
+        if let Some(container) = best_cached_scroll_container(snapshot, screen, direction) {
             if let Some((clamped_start, clamped_end)) =
                 clamp_scroll_points_to_container(direction, start, end, container, screen)
             {
@@ -7221,6 +7571,9 @@ mod tests {
                     selected: None,
                     disabled: Some(false),
                     focused: Some(true),
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: true,
                 }],
                 formatted: None,
@@ -7285,6 +7638,7 @@ mod tests {
             text: "hello\tworld".to_string(),
             clear: true,
             submit: false,
+            verify: false,
         };
         let err = execute_engine_type_with_humanize(&mut engine, &spec, false)
             .expect_err("tab must be rejected before tapping target");
@@ -7299,6 +7653,38 @@ mod tests {
             0,
             "must not type when refusing tab"
         );
+    }
+
+    #[test]
+    fn typing_into_a_field_that_holds_text_warns_on_ios_unless_cleared() {
+        let field = |class: &str, value: Option<&str>| InteractElement {
+            r#ref: None,
+            frame: [79, 516, 262, 40],
+            text: Some("Message".to_string()),
+            desc: None,
+            id: Some("messageBodyField".to_string()),
+            class: class.to_string(),
+            value: value.map(ToString::to_string),
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: Some(true),
+            password: None,
+            scrollable: None,
+            hint: None,
+            clickable: true,
+        };
+        let draft = field("TextField", Some("Dinner at 7, is that ok?"));
+        let empty = field("TextField", None);
+        let button = field("Button", Some("On"));
+        let warns = |platform, el, clear| kept_text_warning(platform, Some(el), clear).is_some();
+
+        assert!(warns(Platform::Ios, &draft, false));
+        assert!(!warns(Platform::Ios, &draft, true));
+        assert!(!warns(Platform::Ios, &empty, false));
+        assert!(!warns(Platform::Ios, &button, false));
+        assert!(!warns(Platform::Android, &draft, false));
     }
 
     #[test]
@@ -7320,6 +7706,7 @@ mod tests {
             text: "hello\tworld".to_string(),
             clear: false,
             submit: false,
+            verify: false,
         };
         execute_engine_type_with_humanize(&mut engine, &spec, false)
             .expect("Apple platforms must preserve tab acceptance");
@@ -7362,6 +7749,62 @@ mod tests {
         fn is_alive(&mut self) -> bool {
             self.alive
         }
+    }
+
+    struct TwoFieldsDexTransport;
+
+    impl crate::android_dex::DexLineTransport for TwoFieldsDexTransport {
+        fn roundtrip(&mut self, _request_line: &str) -> Result<String, AndroidDexError> {
+            let field = |text: &str, top: i32| {
+                json!({
+                    "class_name": "android.widget.EditText",
+                    "text": text,
+                    "hint": "Search settings",
+                    "bounds": { "left": 48, "top": top, "right": 1032, "bottom": top + 120 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "focusable": true, "enabled": true }
+                })
+            };
+            Ok(json!({
+                "id": 1,
+                "ok": true,
+                "seq": 1,
+                "data": { "capture": {
+                    "screen_dimensions": { "width": 1080, "height": 2400 },
+                    "nodes": [field("", 400), field("Buy bread", 600)]
+                } }
+            })
+            .to_string())
+        }
+
+        fn transport_label(&self) -> &'static str {
+            "mock-two-fields"
+        }
+
+        fn is_alive(&mut self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn caret_step_is_skipped_for_a_field_the_helper_reports_as_empty() {
+        let dex = AndroidDexClient::from_transport(
+            "emulator-5554".to_string(),
+            Box::new(TwoFieldsDexTransport),
+        );
+        let no_adb = AdbClient::new("emulator-5554").with_adb_path("/nonexistent/adb".to_string());
+        let mut backend = LocalAdbBackend::with_dex(no_adb, dex);
+
+        let screen = backend.read_screen().expect("read screen");
+        let [empty, filled] = &screen.elements[..] else {
+            panic!("expected two fields, got {:?}", screen.elements);
+        };
+        assert_eq!(empty.text.as_deref(), Some("Search settings"));
+        assert_eq!(filled.text.as_deref(), Some("Buy bread"));
+
+        assert_eq!(backend.move_caret_to_end(empty.frame), Ok(()));
+        assert!(backend.move_caret_to_end(filled.frame).is_err());
     }
 
     #[test]

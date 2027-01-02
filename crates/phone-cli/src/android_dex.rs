@@ -26,7 +26,7 @@ use lusor_drivers::humanize::{
     SwipeCatchOpts, MAX_DEX_HUMANIZED_TYPE_CHARS, SWIPE_CATCH_MAX_AFTER_MS,
     SWIPE_CATCH_MAX_DURATION_MS, SWIPE_CATCH_MAX_HOLD_MS, SWIPE_CATCH_MIN_HOLD_MS,
 };
-use lusor_drivers::interact::{InteractElement, RawScreen};
+use lusor_drivers::interact::{Frame, InteractElement, RawScreen, TapFocus};
 use lusor_drivers::uiautomator::{
     apply_paint_order_permutation, paint_order_permutation_for_flat_nodes, recover_control_names,
     ScreenSize,
@@ -143,6 +143,31 @@ fn adjust_chunked_type_error(
             }
         }
         other => other,
+    }
+}
+
+/// Reads the `focus` report of a `tap` sent with `await_focus`. `focus_bounds` holds the
+/// left, top, right and bottom of the element that kept input focus.
+fn parse_tap_focus(data: &Value) -> TapFocus {
+    match data.get("focus").and_then(Value::as_str) {
+        Some("taken") => TapFocus::Taken,
+        Some("kept") => {
+            let side = |i: usize| {
+                let value = data.get("focus_bounds")?.get(i)?.as_i64()?;
+                i32::try_from(value).ok()
+            };
+            let frame = (|| {
+                let (left, top, right, bottom) = (side(0)?, side(1)?, side(2)?, side(3)?);
+                Some([
+                    left,
+                    top,
+                    right.checked_sub(left)?,
+                    bottom.checked_sub(top)?,
+                ])
+            })();
+            TapFocus::Kept(frame)
+        }
+        _ => TapFocus::Unknown,
     }
 }
 
@@ -1235,6 +1260,7 @@ pub struct AndroidDexClient {
     next_id: u64,
     last_seq: u64,
     version_cache: Option<Box<DexVersionInfo>>,
+    empty_fields: Vec<Frame>,
 }
 
 impl AndroidDexClient {
@@ -1330,6 +1356,7 @@ impl AndroidDexClient {
             next_id: 1,
             last_seq: 0,
             version_cache: None,
+            empty_fields: Vec::new(),
         }
     }
 
@@ -1571,11 +1598,18 @@ impl AndroidDexClient {
             AndroidDexError::Protocol("snapshot reply missing 'data.capture'".to_string())
         })?;
         let screen = parse_dex_capture_to_raw_screen(capture)?;
+        self.empty_fields = empty_text_fields(capture);
         Ok(DexSnapshotResult {
             seq: data.get("seq").and_then(Value::as_u64).unwrap_or(seq),
             took_ms,
             screen,
         })
+    }
+
+    /// Returns `true` when the last snapshot showed a text field at `frame` with no text in it.
+    #[must_use]
+    pub fn saw_empty(&self, frame: Frame) -> bool {
+        self.empty_fields.contains(&frame)
     }
 
     /// Dispatches a tap at non-negative `(x, y)` coordinates.
@@ -1606,6 +1640,36 @@ impl AndroidDexClient {
         }
         let (seq, _) = self.call("tap", Some(json!({ "x": x, "y": y, "humanize": true })))?;
         Ok(seq)
+    }
+
+    /// Taps `(x, y)` to focus a text field and reports whether input focus followed, in one
+    /// round trip (`await_focus`).
+    ///
+    /// The helper reads input focus before and after the tap. It waits, for at most half a
+    /// second, only while the element that had focus still has it and is not at the tap point.
+    /// A helper that does not know `await_focus` taps and reports nothing, which reads as
+    /// [`TapFocus::Unknown`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AndroidDexError`] on negative coordinates, transport failure, or remote error.
+    pub fn tap_awaiting_focus(
+        &mut self,
+        x: i32,
+        y: i32,
+        humanize: bool,
+    ) -> Result<TapFocus, AndroidDexError> {
+        if x < 0 || y < 0 {
+            return Err(AndroidDexError::InvalidInput(format!(
+                "tap coordinates must be non-negative (got ({x}, {y}))"
+            )));
+        }
+        let mut args = json!({ "x": x, "y": y, "await_focus": true });
+        if humanize {
+            args["humanize"] = json!(true);
+        }
+        let (_, data) = self.call("tap", Some(args))?;
+        Ok(parse_tap_focus(&data))
     }
 
     /// Dispatches a long tap at `(x, y)` with an optional `duration_ms` (`300..=3000`).
@@ -1933,6 +1997,32 @@ impl AndroidDexClient {
     }
 }
 
+/// Frames of the text fields that hold no text. The helper reports their placeholder in `hint`,
+/// and [`parse_dex_capture_to_raw_screen`] shows it as their text.
+fn empty_text_fields(capture: &Value) -> Vec<Frame> {
+    fn str_field<'a>(node: &'a Value, key: &str) -> &'a str {
+        node.get(key).and_then(Value::as_str).unwrap_or_default()
+    }
+    let nodes = capture.get("nodes").and_then(Value::as_array);
+    nodes
+        .into_iter()
+        .flatten()
+        .filter(|node| str_field(node, "class_name").ends_with("EditText"))
+        .filter(|node| str_field(node, "text").is_empty())
+        .filter_map(|node| {
+            let bounds = node.get("bounds")?;
+            let [left, top, right, bottom] =
+                ["left", "top", "right", "bottom"].map(|side| json_i32(bounds.get(side)));
+            Some([
+                left,
+                top,
+                right.saturating_sub(left),
+                bottom.saturating_sub(top),
+            ])
+        })
+        .collect()
+}
+
 /// Converts a `UiCapture` JSON object from `LocalDaemon` (`data.capture`) into a [`RawScreen`]
 /// with `lusor-format` tree formatting and `InteractElement`s.
 ///
@@ -2007,18 +2097,20 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
                     .and_then(Value::as_bool)
             })
             .filter(|&v| v);
-        // The helper reports the placeholder of an empty field in `hint`. `uiautomator dump`
-        // reports it as the text, so use it the same way.
-        let placeholder = node_obj
+        let raw_hint = node_obj
             .get("hint")
             .and_then(Value::as_str)
-            .filter(|hint| password_flag.is_none() && !hint.is_empty());
+            .filter(|hint| !hint.is_empty());
+        // The helper reports the placeholder of an empty field in `hint`. `uiautomator dump`
+        // reports it as the text, so use it the same way on non-password fields.
+        let placeholder = raw_hint.filter(|_| password_flag.is_none());
         let text = node_obj
             .get("text")
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty() || placeholder.is_none())
             .or(placeholder)
             .map(ToString::to_string);
+        let hint = raw_hint.map(ToString::to_string);
         let content_desc = node_obj
             .get("content_desc")
             .and_then(Value::as_str)
@@ -2102,6 +2194,7 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
             resource_id,
             text,
             content_desc,
+            hint,
             bounds,
             depth,
             visibility_pct,
@@ -2487,6 +2580,18 @@ mod tests {
             texts,
             [Some("Email"), Some("Phone"), Some("typed"), Some("")]
         );
+        let passwords: Vec<Option<bool>> = screen.elements.iter().map(|e| e.password).collect();
+        assert_eq!(passwords, [None, None, None, Some(true)]);
+        let hints: Vec<Option<&str>> = screen.elements.iter().map(|e| e.hint.as_deref()).collect();
+        assert_eq!(
+            hints,
+            [
+                Some("Email"),
+                Some("Phone"),
+                Some("Last name"),
+                Some("Password"),
+            ]
+        );
     }
 
     #[test]
@@ -2679,6 +2784,7 @@ mod tests {
             next_id: 1,
             last_seq: 0,
             version_cache: None,
+            empty_fields: Vec::new(),
         };
         let err = client
             .type_text("hello\tworld", true)
@@ -2841,6 +2947,72 @@ mod tests {
             reconstructed.push_str(chunk);
         }
         assert_eq!(reconstructed, text);
+    }
+
+    /// Answers every request with `data` and keeps the requests.
+    struct TapReplyTransport {
+        data: Value,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    }
+
+    impl DexLineTransport for TapReplyTransport {
+        fn roundtrip(&mut self, request_line: &str) -> Result<String, AndroidDexError> {
+            let parsed: Value = serde_json::from_str(request_line).expect("valid request json");
+            let id = parsed.get("id").and_then(Value::as_u64).unwrap_or(1);
+            self.requests.lock().expect("requests lock").push(parsed);
+            Ok(json!({ "id": id, "ok": true, "seq": 1, "data": self.data }).to_string())
+        }
+
+        fn transport_label(&self) -> &'static str {
+            "mock-tap-reply"
+        }
+
+        fn is_alive(&mut self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn android_dex_tap_awaiting_focus_is_one_rpc_and_reads_the_focus_report() {
+        let tap = |data: Value, humanize: bool| {
+            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let transport = TapReplyTransport {
+                data,
+                requests: std::sync::Arc::clone(&requests),
+            };
+            let mut client =
+                AndroidDexClient::from_transport("emulator-5554".to_string(), Box::new(transport));
+            let focus = client
+                .tap_awaiting_focus(540, 1200, humanize)
+                .expect("tap succeeds");
+            let sent = requests.lock().expect("requests lock").clone();
+            (focus, sent)
+        };
+
+        let (focus, sent) = tap(json!({ "x": 540.0, "y": 1200.0, "focus": "taken" }), false);
+        assert_eq!(focus, TapFocus::Taken);
+        assert_eq!(sent.len(), 1, "the focus report rides on the tap");
+        assert_eq!(sent[0]["op"], "tap");
+        assert_eq!(
+            sent[0]["args"],
+            json!({ "x": 540, "y": 1200, "await_focus": true })
+        );
+
+        let kept = json!({ "focus": "kept", "focus_bounds": [400, -310, 680, -190] });
+        let (focus, sent) = tap(kept, true);
+        assert_eq!(focus, TapFocus::Kept(Some([400, -310, 280, 120])));
+        assert_eq!(sent[0]["args"]["humanize"], json!(true));
+
+        let (focus, _) = tap(json!({ "focus": "kept" }), false);
+        assert_eq!(focus, TapFocus::Kept(None));
+
+        for data in [
+            json!({ "focus": "none" }),
+            json!({ "focus": "unknown" }),
+            json!({ "x": 540.0, "y": 1200.0 }),
+        ] {
+            assert_eq!(tap(data.clone(), false).0, TapFocus::Unknown, "{data}");
+        }
     }
 
     #[test]
@@ -3206,6 +3378,52 @@ mod tests {
     }
 
     #[test]
+    fn dex_capture_preserves_scrollable_flag_on_interact_elements() {
+        let capture = json!({
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.widget.HorizontalScrollView",
+                    "bounds": { "left": 0, "top": 567, "right": 1080, "bottom": 651 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "scrollable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.view.View",
+                    "bounds": { "left": 0, "top": 672, "right": 1080, "bottom": 2337 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "flags": { "scrollable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_003",
+                    "class_name": "android.widget.TextView",
+                    "text": "Grand Hotel",
+                    "bounds": { "left": 48, "top": 720, "right": 900, "bottom": 820 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "enabled": true }
+                }
+            ]
+        });
+        let raw = parse_dex_capture_to_raw_screen(&capture).expect("dex capture");
+        assert_eq!(raw.elements.len(), 3);
+        assert_eq!(raw.elements[0].scrollable, Some(true));
+        assert_eq!(raw.elements[1].scrollable, Some(true));
+        assert_eq!(raw.elements[2].scrollable, None);
+        assert!(
+            !raw.formatted
+                .as_deref()
+                .unwrap_or("")
+                .contains("scrollable=true"),
+            "default verbosity omits scrollable=true from formatted tree"
+        );
+    }
+
+    #[test]
     fn dex_compose_empty_resource_id_derives_app_from_node_packages_and_recovers_view_icons() {
         let compose_capture = json!({
             "screen_dimensions": { "width": 1080, "height": 2400 },
@@ -3500,5 +3718,41 @@ mod tests {
         assert!(layered_idx("Background Button") < layered_idx("Dialog OK"));
         assert_eq!(layered_occ[layered_idx("Dialog OK")], None);
         assert!(layered_occ[layered_idx("Background Button")].is_some());
+    }
+
+    #[test]
+    fn dex_capture_preserves_scrollable_flag_across_window_layer_reorder() {
+        let capture = json!({
+            "package_name": "com.example.compose",
+            "screen_dimensions": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.view.View",
+                    "text": "SheetList",
+                    "bounds": { "left": 0, "top": 1152, "right": 1080, "bottom": 2280 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "window_layer": 2,
+                    "flags": { "scrollable": true, "enabled": true }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.view.View",
+                    "text": "Backdrop",
+                    "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2400 },
+                    "depth": 0,
+                    "visibility_pct": 100,
+                    "window_layer": 1,
+                    "flags": { "scrollable": false, "enabled": true }
+                }
+            ]
+        });
+        let raw = parse_dex_capture_to_raw_screen(&capture).expect("parse layered scrollable");
+        assert_eq!(raw.elements.len(), 2);
+        assert_eq!(raw.elements[0].text.as_deref(), Some("Backdrop"));
+        assert_ne!(raw.elements[0].scrollable, Some(true));
+        assert_eq!(raw.elements[1].text.as_deref(), Some("SheetList"));
+        assert_eq!(raw.elements[1].scrollable, Some(true));
     }
 }

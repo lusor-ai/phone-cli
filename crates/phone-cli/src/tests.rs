@@ -99,6 +99,9 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -114,6 +117,9 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -129,6 +135,9 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 },
             ],
@@ -299,6 +308,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             }),
             clear: true,
             submit: true,
+            verify: false,
         })
     );
     // Text starting with "-" is rejected as an option unless it follows `--`,
@@ -318,6 +328,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             }),
             clear: false,
             submit: false,
+            verify: false,
         })
     );
     assert_eq!(
@@ -329,6 +340,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             target: None,
             clear: true,
             submit: false,
+            verify: false,
         })
     );
     assert_eq!(
@@ -340,6 +352,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             target: None,
             clear: true,
             submit: false,
+            verify: false,
         })
     );
     assert_eq!(
@@ -354,8 +367,25 @@ fn parses_all_thirteen_verbs_and_aliases() {
             }),
             clear: true,
             submit: false,
+            verify: false,
         })
     );
+    assert_eq!(
+        parse_args(&s(&["type", "6", "--text", "1", "--clear", "--verify"]))
+            .expect("type --verify")
+            .command,
+        Command::Type(TypeSpec {
+            text: "6".to_string(),
+            target: Some(Target::Selector(Selector::text("1"))),
+            clear: true,
+            submit: false,
+            verify: true,
+        })
+    );
+    let clear_verify =
+        parse_args(&s(&["type", "--clear", "--verify"])).expect_err("clear-only --verify");
+    assert_eq!(clear_verify.code, "bad_request");
+    assert!(clear_verify.message.contains("--verify"));
     let empty_type = parse_args(&s(&["type", ""])).expect_err("empty type without --clear");
     assert_eq!(empty_type.code, "bad_request");
     assert!(
@@ -543,6 +573,7 @@ fn generational_ref_tap_and_stale_ref_recovery_flow() {
             }),
             clear: true,
             submit: true,
+            verify: false,
         },
     )
     .expect("type e2");
@@ -566,6 +597,7 @@ fn type_clear_only_sends_empty_text_with_clear_on_android_and_ios() {
                 target: None,
                 clear: true,
                 submit: false,
+                verify: false,
             },
         )
         .expect("clear-only type");
@@ -579,11 +611,75 @@ fn type_clear_only_sends_empty_text_with_clear_on_android_and_ios() {
                 target: None,
                 clear: false,
                 submit: false,
+                verify: false,
             },
         )
         .expect_err("empty type without --clear");
         assert_eq!(err.code, "bad_request");
     }
+}
+
+#[test]
+fn mcp_phone_type_allows_clear_only_and_still_requires_text_without_clear() {
+    let defaults = GlobalOptions::default();
+    let parse = |args: Value| {
+        parse_mcp_tool_call("phone_type", &args, &defaults).map(|(_, command)| command)
+    };
+    let clear_only = Command::Type(TypeSpec {
+        text: String::new(),
+        target: None,
+        clear: true,
+        submit: false,
+        verify: false,
+    });
+    for args in [
+        json!({ "text": "", "clear": true }),
+        json!({ "clear": true }),
+        json!({ "text": null, "clear": true }),
+    ] {
+        assert_eq!(parse(args).expect("clear-only phone_type"), clear_only);
+    }
+
+    for args in [json!({ "text": "" }), json!({})] {
+        let err = parse(args).expect_err("empty or missing text without clear");
+        assert_eq!(err.code, "bad_request");
+        assert!(
+            err.message
+                .contains("text is required unless clear is true"),
+            "{}",
+            err.message
+        );
+    }
+    let err = parse(json!({ "text": 5, "clear": true })).expect_err("non-string text");
+    assert!(
+        err.message.contains("text must be a string"),
+        "{}",
+        err.message
+    );
+    let err = parse(json!({ "clear": true, "verify": true })).expect_err("clear-only with verify");
+    assert_eq!(err.code, "bad_request");
+    assert!(err.message.contains("verify"), "{}", err.message);
+
+    assert_eq!(
+        parse(json!({ "text": "hello", "ref": "e2" })).expect("normal typing"),
+        Command::Type(TypeSpec {
+            text: "hello".to_string(),
+            target: Some(Target::Ref {
+                r#ref: "e2".to_string(),
+                seq: None,
+            }),
+            clear: false,
+            submit: false,
+            verify: false,
+        })
+    );
+
+    let tools = mcp_tool_definitions();
+    let phone_type = tools
+        .iter()
+        .find(|tool| tool["name"] == "phone_type")
+        .expect("phone_type tool");
+    assert!(phone_type["inputSchema"].get("required").is_none());
 }
 
 #[test]
@@ -599,6 +695,7 @@ fn untargeted_type_warns_when_cached_snapshot_has_no_focused_element() {
             target: None,
             clear: true,
             submit: true,
+            verify: false,
         },
     )
     .expect("untargeted type should succeed");
@@ -640,12 +737,237 @@ fn untargeted_type_warns_when_cached_snapshot_has_no_focused_element() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("follow-up untargeted type");
     assert_eq!(engine.backend().reads, 1);
     assert_eq!(follow_up.text, "ok: typed text");
     assert!(follow_up.json.get("warning").is_none());
+}
+
+/// A phone whose typed text goes into `elements[typed_into]`, like Android after a dropped tap.
+struct TypeIntoMock {
+    elements: Vec<InteractElement>,
+    typed_into: usize,
+    reads: usize,
+    taps: Vec<Point>,
+    keys: Vec<String>,
+}
+
+impl TypeIntoMock {
+    fn calendar_recurrence(typed_into: usize) -> Self {
+        let field = |text: &str, frame: Frame, focused: bool| InteractElement {
+            r#ref: None,
+            frame,
+            text: Some(text.to_string()),
+            desc: None,
+            id: None,
+            class: "android.widget.EditText".to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: focused.then_some(true),
+            password: None,
+            scrollable: None,
+            hint: None,
+            clickable: true,
+        };
+        Self {
+            elements: vec![
+                field("2", [700, 280, 120, 80], true),
+                field("1", [700, 1200, 120, 80], false),
+            ],
+            typed_into,
+            reads: 0,
+            taps: Vec::new(),
+            keys: Vec::new(),
+        }
+    }
+}
+
+impl InteractBackend for TypeIntoMock {
+    fn platform(&self) -> Platform {
+        Platform::Android
+    }
+
+    fn read_screen(&mut self) -> Result<RawScreen, String> {
+        self.reads += 1;
+        Ok(RawScreen {
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.google.android.calendar".to_string()),
+            elements: self.elements.clone(),
+            formatted: None,
+        })
+    }
+
+    fn tap(&mut self, point: Point) -> Result<(), String> {
+        self.taps.push(point);
+        Ok(())
+    }
+
+    fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
+        let field = &mut self.elements[self.typed_into];
+        let old = if clear {
+            String::new()
+        } else {
+            field.text.clone().unwrap_or_default()
+        };
+        field.text = Some(format!("{old}{text}"));
+        Ok(())
+    }
+
+    fn set_value(&mut self, _frame: Frame, _value: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn swipe(&mut self, _start: Point, _end: Point, _duration_ms: u32) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn key(&mut self, key: Option<&str>, _key_code: Option<u32>) -> Result<(), String> {
+        self.keys.push(key.unwrap_or("").to_string());
+        Ok(())
+    }
+
+    fn back(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn home(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn recent(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn open_app(&mut self, _app: &str, _activity: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn verified_type_spec(submit: bool) -> TypeSpec {
+    TypeSpec {
+        text: "6".to_string(),
+        target: Some(Target::Selector(Selector::text("1"))),
+        clear: true,
+        submit,
+        verify: true,
+    }
+}
+
+#[test]
+fn type_verify_fails_when_the_text_lands_in_another_field() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(0));
+
+    let err = execute_engine_type(&mut engine, &verified_type_spec(true))
+        .expect_err("text went into the interval field, not the count field");
+
+    assert_eq!(err.code, "type_unverified");
+    assert_eq!(err.exit_code, 1);
+    assert!(
+        err.message.contains(r#"shows "1", not "6""#),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains("e0 shows the typed text"),
+        "{}",
+        err.message
+    );
+    let screen = err.screen.as_ref().expect("fresh snapshot carried");
+    assert_eq!(screen.elements[0].text.as_deref(), Some("6"));
+    assert!(
+        engine.backend().keys.is_empty(),
+        "--submit must be skipped when verification fails"
+    );
+    assert_eq!(engine.backend().reads, 4);
+    assert_eq!(
+        engine.active_snapshot().map(|s| s.seq),
+        Some(screen.seq),
+        "the reported snapshot stays active so its refs work next"
+    );
+}
+
+#[test]
+fn type_verify_passes_with_one_read_when_the_text_lands() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(1));
+
+    let out = execute_engine_type(&mut engine, &verified_type_spec(true)).expect("verified type");
+
+    assert_eq!(out.text, "ok: typed into e1 (verified)");
+    assert_eq!(out.json["verify"]["status"], "landed");
+    assert_eq!(out.json["verify"]["field"], "e1");
+    assert_eq!(
+        engine.backend().reads,
+        2,
+        "one read to resolve, one to verify"
+    );
+    assert_eq!(engine.backend().keys, vec!["Enter".to_string()]);
+}
+
+#[test]
+fn type_without_verify_keeps_the_old_output_and_reads() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(0));
+    let spec = TypeSpec {
+        verify: false,
+        ..verified_type_spec(false)
+    };
+
+    let out = execute_engine_type(&mut engine, &spec).expect("unverified type");
+
+    assert_eq!(out.text, "ok: typed into e1");
+    assert!(out.json.get("verify").is_none());
+    assert_eq!(engine.backend().reads, 1);
+}
+
+#[test]
+fn untargeted_type_verify_checks_the_focused_field() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(0));
+    let spec = TypeSpec {
+        target: None,
+        ..verified_type_spec(false)
+    };
+
+    let out = execute_engine_type(&mut engine, &spec).expect("focused field got the text");
+
+    assert_eq!(out.json["verify"]["status"], "landed");
+    assert_eq!(out.json["verify"]["field"], "e0");
+}
+
+#[test]
+fn type_verify_is_opt_in_over_mcp_and_rejected_for_cloud() {
+    let defaults = GlobalOptions::default();
+    let (_, cmd) = parse_mcp_tool_call(
+        "phone_type",
+        &json!({ "text": "6", "targetText": "1", "clear": true, "verify": true }),
+        &defaults,
+    )
+    .expect("phone_type with verify");
+    assert_eq!(cmd, Command::Type(verified_type_spec(false)));
+
+    let (_, plain) = parse_mcp_tool_call("phone_type", &json!({ "text": "hi" }), &defaults)
+        .expect("phone_type without verify");
+    assert!(matches!(
+        plain,
+        Command::Type(TypeSpec { verify: false, .. })
+    ));
+
+    let type_tool = mcp_tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "phone_type")
+        .expect("phone_type tool");
+    assert_eq!(
+        type_tool["inputSchema"]["properties"]["verify"]["type"],
+        "boolean"
+    );
+
+    let err = crate::cloud::run_cloud_type(&defaults, &verified_type_spec(false))
+        .expect_err("cloud has no verify");
+    assert_eq!(err.code, "unsupported");
 }
 
 #[test]
@@ -663,6 +985,7 @@ fn untargeted_type_does_not_warn_when_cached_snapshot_has_focused_element() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("untargeted type with focused element");
@@ -684,6 +1007,7 @@ fn untargeted_type_does_not_warn_without_cached_snapshot_or_empty_snapshot() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("untargeted type without snapshot");
@@ -704,6 +1028,7 @@ fn untargeted_type_does_not_warn_without_cached_snapshot_or_empty_snapshot() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("untargeted type with empty snapshot");
@@ -729,6 +1054,7 @@ fn targeted_type_ref_does_not_warn_when_snapshot_has_no_focused_element() {
             }),
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("targeted type");
@@ -781,6 +1107,7 @@ fn cold_type_res_not_found_preserves_session_and_follow_up_bare_type_omits_false
             ))),
             clear: false,
             submit: true,
+            verify: false,
         },
     );
     let err2 = res2.as_ref().expect_err("missing --res must fail");
@@ -801,6 +1128,7 @@ fn cold_type_res_not_found_preserves_session_and_follow_up_bare_type_omits_false
             target: None,
             clear: false,
             submit: true,
+            verify: false,
         },
     );
     let out3 = res3.as_ref().expect("bare type should succeed");
@@ -826,6 +1154,9 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
         selected: Some(false),
         disabled: None,
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     }];
     let mut chrome_engine = InteractEngine::new(chrome_backend);
@@ -837,6 +1168,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("bare type on chrome-only snapshot");
@@ -854,6 +1186,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("bare type on IME-only snapshot");
@@ -874,6 +1207,9 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
         selected: None,
         disabled: Some(true),
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     });
     let mut ime_node_engine = InteractEngine::new(ime_node_backend);
@@ -885,11 +1221,121 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("bare type with soft keyboard window present");
     assert_eq!(ime_node_out.text, "ok: typed text");
     assert!(ime_node_out.json.get("warning").is_none());
+}
+
+#[test]
+fn android_tap_under_navigation_bar_emits_warning_in_text_and_json() {
+    let mk = |frame: [i32; 4],
+              text: Option<&str>,
+              desc: Option<&str>,
+              id: Option<&str>,
+              class: &str,
+              clickable: bool| InteractElement {
+        r#ref: None,
+        frame,
+        text: text.map(str::to_string),
+        desc: desc.map(str::to_string),
+        id: id.map(str::to_string),
+        class: class.to_string(),
+        value: None,
+        range: None,
+        checked: (!clickable).then_some(false),
+        selected: (!clickable).then_some(false),
+        disabled: None,
+        focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
+        clickable,
+    };
+    let mut backend = MockBackend::sample_android();
+    backend.screen_elements = vec![
+        mk(
+            [582, 2328, 470, 90],
+            Some("Show 10,000+ results"),
+            Some("Show 10,000+ results"),
+            None,
+            "android.view.View",
+            true,
+        ),
+        mk(
+            [120, 400, 300, 90],
+            Some("Clear filters"),
+            None,
+            None,
+            "android.widget.Button",
+            true,
+        ),
+        mk(
+            [0, 2337, 1080, 63],
+            None,
+            None,
+            Some("android:id/navigationBarBackground"),
+            "android.view.View",
+            false,
+        ),
+    ];
+
+    let mut engine = InteractEngine::new(backend);
+
+    // Selector tap on button whose center (817, 2373) sits inside navigationBarBackground
+    let sel_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Selector(Selector::text("Show 10,000+ results")),
+        },
+    )
+    .expect("selector tap under nav bar succeeds with warning");
+    assert!(sel_out
+        .text
+        .starts_with("ok: tapped text \"Show 10,000+ results\"\nwarning: tap point (817, 2373) falls inside the Android navigation bar ([0, 2337, 1080, 63])"));
+    assert!(sel_out.json["warning"]
+        .as_str()
+        .is_some_and(|w| w.contains("Android navigation bar")));
+
+    // Snapshot ref tap also warns
+    let snap = execute_engine_snapshot(&mut engine, false).expect("snap");
+    let seq = snap.json["seq"].as_u64().expect("seq");
+    let ref_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(seq),
+            },
+        },
+    )
+    .expect("ref tap under nav bar succeeds with warning");
+    assert!(ref_out.text.contains("\nwarning: tap point (817, 2373)"));
+    assert!(ref_out.json.get("warning").is_some());
+
+    // Normal visible button above nav bar emits no warning
+    let ok_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Selector(Selector::text("Clear filters")),
+        },
+    )
+    .expect("normal tap");
+    assert_eq!(ok_out.text, "ok: tapped text \"Clear filters\"");
+    assert!(ok_out.json.get("warning").is_none());
+
+    // Raw coordinates inside nav bar emit no warning
+    let coord_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Coords(Point { x: 817, y: 2373 }),
+        },
+    )
+    .expect("coord tap");
+    assert_eq!(coord_out.text, "ok: tapped (817, 2373)");
+    assert!(coord_out.json.get("warning").is_none());
 }
 
 #[test]
@@ -1037,8 +1483,17 @@ fn mock_scroll_element(frame: Frame, class: &str, text: Option<&str>) -> Interac
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     }
+}
+
+fn mock_scrollable_element(frame: Frame, class: &str, text: Option<&str>) -> InteractElement {
+    let mut el = mock_scroll_element(frame, class, text);
+    el.scrollable = Some(true);
+    el
 }
 
 fn header_over_list_snapshot() -> SnapshotScreen {
@@ -1292,6 +1747,161 @@ fn scroll_omits_container_when_keyboard_trim_exits_it() {
 }
 
 #[test]
+fn vertical_scroll_skips_horizontal_filter_strip_and_picks_compose_scrollable_list() {
+    let snapshot = SnapshotScreen {
+        seq: 1,
+        size: Some(ScreenSize::new(1080, 2400)),
+        app: Some("com.expedia.bookings".to_string()),
+        elements: vec![
+            mock_scrollable_element(
+                [0, 567, 1080, 84],
+                "android.widget.HorizontalScrollView",
+                None,
+            ),
+            mock_scrollable_element([0, 672, 1080, 1665], "android.view.View", None),
+        ],
+        formatted: Some("<HorizontalScrollView />\n<View />".to_string()),
+    };
+
+    for direction in [Direction::Down, Direction::Up] {
+        let mut engine = engine_with_cached_snapshot(snapshot.clone());
+        let out = execute_engine_scroll(&mut engine, direction, 0.6).expect("scroll");
+        let (start, end, _) = engine.backend().swipes[0];
+        assert!(
+            start.y >= 672 && end.y >= 672 && start.y <= 2336 && end.y <= 2336,
+            "{direction:?}: {start:?} -> {end:?} must stay inside the Compose list"
+        );
+        assert_eq!(out.json["scroll_container"], json!([0, 672, 1080, 1665]));
+        assert_eq!(engine.backend().reads, 0);
+    }
+}
+
+#[test]
+fn vertical_scroll_skips_horizontal_and_short_strip_containers_when_no_list_below() {
+    let cases = [
+        (
+            "HorizontalScrollView",
+            mock_scrollable_element(
+                [0, 567, 1080, 84],
+                "android.widget.HorizontalScrollView",
+                None,
+            ),
+        ),
+        (
+            "short RecyclerView strip",
+            mock_scrollable_element(
+                [0, 567, 1080, 84],
+                "androidx.recyclerview.widget.RecyclerView",
+                None,
+            ),
+        ),
+        (
+            "ViewPager2",
+            mock_scrollable_element(
+                [0, 672, 1080, 1665],
+                "androidx.viewpager2.widget.ViewPager2",
+                None,
+            ),
+        ),
+    ];
+
+    for (label, strip) in cases {
+        let snapshot = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.expedia.bookings".to_string()),
+            elements: vec![strip],
+            formatted: Some("<View />".to_string()),
+        };
+        for direction in [Direction::Down, Direction::Up] {
+            let mut engine = engine_with_cached_snapshot(snapshot.clone());
+            let out = execute_engine_scroll(&mut engine, direction, 0.6).expect("scroll");
+            let expected = scroll_points_for_direction(direction, ScreenSize::new(1080, 2400), 0.6);
+            assert_eq!(
+                engine.backend().swipes,
+                vec![(expected.0, expected.1, 350)],
+                "{label} ({direction:?}) must fall back to default screen swipe"
+            );
+            assert!(
+                out.json.get("scroll_container").is_none(),
+                "{label} ({direction:?}) must omit scroll_container"
+            );
+        }
+    }
+}
+
+#[test]
+fn horizontal_scroll_clamps_wide_horizontal_scroll_view_and_skips_narrow_or_vertical_only() {
+    let wide_strip = SnapshotScreen {
+        seq: 1,
+        size: Some(ScreenSize::new(1080, 2400)),
+        app: Some("com.expedia.bookings".to_string()),
+        elements: vec![mock_scrollable_element(
+            [300, 567, 780, 84],
+            "android.widget.HorizontalScrollView",
+            None,
+        )],
+        formatted: Some("<HorizontalScrollView />".to_string()),
+    };
+    for direction in [Direction::Right, Direction::Left] {
+        let mut engine = engine_with_cached_snapshot(wide_strip.clone());
+        let out = execute_engine_scroll(&mut engine, direction, 0.6).expect("scroll");
+        assert_eq!(out.json["scroll_container"], json!([300, 567, 780, 84]));
+    }
+
+    for ios_class in ["XCUIElementTypeScrollView", "ScrollView"] {
+        let ios_carousel = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(390, 844)),
+            app: Some("com.example.ios".to_string()),
+            elements: vec![mock_scrollable_element(
+                [120, 260, 270, 180],
+                ios_class,
+                None,
+            )],
+            formatted: Some(format!("<{ios_class} />")),
+        };
+        for direction in [Direction::Right, Direction::Left] {
+            let mut engine = engine_with_cached_snapshot(ios_carousel.clone());
+            let out = execute_engine_scroll(&mut engine, direction, 0.6).expect("scroll");
+            assert_eq!(
+                out.json["scroll_container"],
+                json!([120, 260, 270, 180]),
+                "{ios_class} ({direction:?}) must remain eligible for horizontal scroll clamping"
+            );
+        }
+    }
+
+    let skipped = [
+        mock_scrollable_element(
+            [460, 800, 160, 800],
+            "android.widget.HorizontalScrollView",
+            None,
+        ),
+        mock_scrollable_element([300, 800, 780, 800], "android.widget.ScrollView", None),
+        mock_scrollable_element(
+            [300, 800, 780, 800],
+            "androidx.core.widget.NestedScrollView",
+            None,
+        ),
+        mock_scrollable_element([300, 800, 780, 800], "android.widget.ListView", None),
+        mock_scrollable_element([120, 260, 270, 180], "XCUIElementTypeTable", None),
+    ];
+    for element in skipped {
+        let snapshot = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.example.app".to_string()),
+            elements: vec![element],
+            formatted: Some("<View />".to_string()),
+        };
+        let mut engine = engine_with_cached_snapshot(snapshot);
+        let out = execute_engine_scroll(&mut engine, Direction::Right, 0.6).expect("scroll");
+        assert!(out.json.get("scroll_container").is_none());
+    }
+}
+
+#[test]
 fn scroll_reports_an_error_when_the_keyboard_leaves_no_room() {
     let (out, swipes) = scroll_with_keyboard(Some([0, 380, 1080, 2020]), Direction::Down, 0.6);
     let err = out.expect_err("nothing above the keyboard to swipe on");
@@ -1465,6 +2075,9 @@ fn last_observed_survives_an_action_and_records_the_action() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            scrollable: None,
+            hint: None,
             clickable: true,
         }],
         formatted: None,
@@ -1632,6 +2245,105 @@ fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
     assert_eq!(bad_json["error"]["code"], -32700);
 }
 
+#[test]
+fn mcp_rejects_invalid_snapshot_sequences_before_dispatch() {
+    let defaults = GlobalOptions::default();
+    let executor = |_: &GlobalOptions, _: &Command| -> Result<CommandOutput, CliError> {
+        panic!("invalid snapshot sequence reached the executor")
+    };
+    for name in ["phone_tap", "phone_type"] {
+        let mut cases = Vec::new();
+        for seq in [
+            Value::Null,
+            json!("1"),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+            json!([]),
+            json!({}),
+            json!(1e20),
+        ] {
+            cases.push(json!({"ref": "e0", "seq": seq}));
+        }
+        cases.extend([
+            json!({"seq": 1}),
+            json!({"ref": 0, "seq": 1}),
+            json!({"desc": "Search", "seq": 1}),
+            json!({"ref": "s1:e0", "seq": 2}),
+        ]);
+        if name == "phone_tap" {
+            cases.push(json!({"x": 10, "y": 20, "seq": 1}));
+            cases.push(json!({"ref": "e0", "long": true, "seq": "1"}));
+        }
+        for mut args in cases {
+            if name == "phone_type" {
+                args["text"] = json!("fixture");
+                args["clear"] = json!(true);
+                args["submit"] = json!(true);
+            }
+            let request = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": name, "arguments": args}
+            });
+            let reply = handle_jsonrpc_line(&request.to_string(), &defaults, &executor)
+                .expect("tools/call reply");
+            assert_eq!(reply["result"]["isError"], true, "{request}");
+            let error = &reply["result"]["structuredContent"];
+            assert_eq!(error["ok"], false, "{request}");
+            let expected = if args["ref"] == "s1:e0" {
+                "invalid_ref"
+            } else {
+                "bad_request"
+            };
+            assert_eq!(error["code"], expected, "{request}");
+        }
+    }
+}
+
+#[test]
+fn mcp_preserves_valid_snapshot_sequences_and_optional_refs() {
+    let defaults = GlobalOptions::default();
+    for name in ["phone_tap", "phone_type"] {
+        let schema = mcp_tool_definitions()
+            .into_iter()
+            .find(|def| def["name"] == name)
+            .expect("tool definition");
+        assert_eq!(schema["inputSchema"]["properties"]["seq"]["minimum"], 0);
+
+        for (reference, seq) in [
+            ("e0", None),
+            ("@e0", Some(0)),
+            ("s1:e0", None),
+            ("s1:e0", Some(1)),
+            ("e0", Some(u64::MAX)),
+        ] {
+            let mut args = json!({"ref": reference});
+            if let Some(seq) = seq {
+                args["seq"] = json!(seq);
+            }
+            if name == "phone_type" {
+                args["text"] = json!("fixture");
+            }
+            let (_, cmd) = parse_mcp_tool_call(name, &args, &defaults).expect("valid target");
+            let target = match cmd {
+                Command::Tap(spec) => spec.target,
+                Command::Type(spec) => spec.target.expect("targeted type"),
+                _ => panic!("unexpected command"),
+            };
+            assert_eq!(
+                target,
+                Target::Ref {
+                    r#ref: reference.to_string(),
+                    seq,
+                }
+            );
+        }
+    }
+    let (_, cmd) = parse_mcp_tool_call("phone_type", &json!({"text": "fixture"}), &defaults)
+        .expect("untargeted type");
+    assert!(matches!(cmd, Command::Type(TypeSpec { target: None, .. })));
+}
+
 /// Jetpack Compose and web rows are clickable `android.view.View` nodes whose text sits in a child.
 /// The last row of an edge-to-edge list has the size and place of a navigation bar.
 #[test]
@@ -1769,6 +2481,7 @@ fn cloud_request_payload_serialization_and_output_parsing() {
         }),
         clear: true,
         submit: true,
+        verify: false,
     });
     assert_eq!(
         type_fill,
@@ -1941,6 +2654,9 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
     let button = InteractElement {
@@ -1956,6 +2672,9 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
     let selected_text = InteractElement {
@@ -1971,6 +2690,9 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(true),
         disabled: Some(false),
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
     assert!(!crate::output::is_element_interactive(&layout));
@@ -2930,6 +3652,7 @@ fn wrapped_label_preserves_existing_text_and_descriptions() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrappers() {
     use lusor_drivers::interact::SnapshotScreen;
     use lusor_drivers::uiautomator::parse_uiautomator_hierarchy;
@@ -3018,6 +3741,9 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
     let inert_text_view = InteractElement {
@@ -3033,6 +3759,9 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
     assert!(crate::output::is_element_interactive(&ios_text_view));
@@ -4095,6 +4824,9 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4110,6 +4842,9 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4125,6 +4860,9 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4140,6 +4878,9 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4155,6 +4896,9 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: Some(true),
                 disabled: Some(true),
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
         ],
@@ -5302,6 +6046,9 @@ fn map_record_live_polling_infers_transitions_and_flushes_atomically() {
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
 
@@ -5422,6 +6169,9 @@ fn walk_bfs_denylist_dry_run_and_checkpoint_resume() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             };
             match screen {
@@ -6192,6 +6942,9 @@ fn walk_replay_aborts_on_wrong_screen_wrong_app_denylist_or_switch_control() {
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
 
@@ -7069,6 +7822,9 @@ impl MockLiveDevice {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             }],
             actions_log: Arc::clone(&log),
@@ -7940,6 +8696,9 @@ fn make_record_screen(
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     }];
     elements.extend(extra);
@@ -8112,6 +8871,9 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
     let btn_shop = InteractElement {
@@ -8127,6 +8889,9 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        scrollable: None,
+        hint: None,
         clickable: false,
     };
 
@@ -8519,6 +9284,9 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -8534,6 +9302,9 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -8549,6 +9320,9 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -8564,6 +9338,9 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             },
         ],
@@ -9250,6 +10027,9 @@ fn record_sanitize_redacts_quoted_password_values_and_json_keys() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            scrollable: None,
+            hint: None,
             clickable: false,
         }],
     );
@@ -9462,6 +10242,9 @@ fn record_sanitize_redacts_multiline_json_quoted_passwords() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            scrollable: None,
+            hint: None,
             clickable: false,
         }],
     );
@@ -12961,6 +13744,9 @@ fn snapshot_screenshot_attachment_png_dimensions_and_mcp_image_content() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            scrollable: None,
+            hint: None,
             clickable: false,
         }],
         formatted: None,
@@ -13933,6 +14719,7 @@ fn vphone_unix_socket_discovery_actions_screenshot_and_springboard_refusal() {
             }),
             clear: true,
             submit: true,
+            verify: false,
         },
     )
     .expect("fill e1");
@@ -13943,6 +14730,7 @@ fn vphone_unix_socket_discovery_actions_screenshot_and_springboard_refusal() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("direct type");
@@ -18335,6 +19123,9 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -18350,6 +19141,9 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: Some(true),
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: false,
                     },
                 ],
@@ -18441,6 +19235,226 @@ mod daemon_and_android_dex_tests {
 
         fn android_dex_warm(&mut self) -> bool {
             true
+        }
+    }
+
+    #[cfg(unix)]
+    use lusor_drivers::interact::TapFocus;
+
+    /// A [`FakeWarmPhone`] whose helper reports where input focus is after a tap on a text field.
+    #[cfg(unix)]
+    struct FocusReportingWarmPhone {
+        inner: FakeWarmPhone,
+        focus: TapFocus,
+        search_text: String,
+    }
+
+    #[cfg(unix)]
+    impl InteractBackend for FocusReportingWarmPhone {
+        fn platform(&self) -> Platform {
+            Platform::Android
+        }
+
+        fn read_screen(&mut self) -> Result<RawScreen, String> {
+            let mut screen = self.inner.read_screen()?;
+            if let Some(el) = screen.elements.get_mut(1) {
+                el.text = Some(self.search_text.clone());
+            }
+            Ok(screen)
+        }
+
+        fn tap(&mut self, point: Point) -> Result<(), String> {
+            self.inner.tap(point)
+        }
+
+        fn tap_text_field(
+            &mut self,
+            point: Point,
+            humanize: bool,
+        ) -> Result<Option<TapFocus>, String> {
+            self.inner
+                .actions
+                .lock()
+                .expect("actions lock")
+                .push(format!(
+                    "tap_text_field:{},{}:humanize={humanize}",
+                    point.x, point.y
+                ));
+            Ok(Some(self.focus))
+        }
+
+        fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
+            if clear {
+                self.search_text = text.to_string();
+            } else {
+                self.search_text.push_str(text);
+            }
+            self.inner.type_text(text, clear)
+        }
+
+        fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
+            self.inner.set_value(frame, value)
+        }
+
+        fn swipe(&mut self, start: Point, end: Point, duration_ms: u32) -> Result<(), String> {
+            self.inner.swipe(start, end, duration_ms)
+        }
+
+        fn key(&mut self, key: Option<&str>, key_code: Option<u32>) -> Result<(), String> {
+            self.inner.key(key, key_code)
+        }
+
+        fn back(&mut self) -> Result<(), String> {
+            self.inner.back()
+        }
+
+        fn home(&mut self) -> Result<(), String> {
+            self.inner.home()
+        }
+
+        fn recent(&mut self) -> Result<(), String> {
+            self.inner.recent()
+        }
+
+        fn open_app(&mut self, app: &str, activity: Option<&str>) -> Result<(), String> {
+            self.inner.open_app(app, activity)
+        }
+    }
+
+    #[cfg(unix)]
+    impl WarmDeviceBackend for FocusReportingWarmPhone {
+        fn driver_name(&self) -> &'static str {
+            self.inner.driver_name()
+        }
+
+        fn screenshot(&mut self) -> Result<Vec<u8>, CliError> {
+            self.inner.screenshot()
+        }
+
+        fn android_dex_warm(&mut self) -> bool {
+            self.inner.android_dex_warm()
+        }
+    }
+
+    /// Runs `phone type 6 --text Search --clear` (plus `extra_args`) through the warm daemon
+    /// against a phone that reports `focus` for the focusing tap.
+    #[cfg(unix)]
+    fn type_through_daemon_with_focus_report(
+        focus: TapFocus,
+        extra_args: &[&str],
+    ) -> (Result<crate::output::CommandOutput, CliError>, Vec<String>) {
+        let _env_guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = TempDir::new().expect("tempdir");
+        let _restore = EnvRestore(vec![
+            (DAEMON_ENV, std::env::var_os(DAEMON_ENV)),
+            (LEASES_FILE_ENV, std::env::var_os(LEASES_FILE_ENV)),
+        ]);
+        std::env::remove_var(DAEMON_ENV);
+        std::env::set_var(LEASES_FILE_ENV, dir.path().join("leases.json"));
+
+        let sock_path = dir.path().join("run").join("focus.sock");
+        let actions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let actions_c = Arc::clone(&actions);
+        let handle = spawn_in_process_daemon(DaemonServerConfig {
+            socket_path: sock_path.clone(),
+            idle_secs: 60,
+            sessions_dir: dir.path().join("sessions"),
+            opener: Some(Arc::new(move |_global: &GlobalOptions| {
+                Ok(OpenedWarmTarget {
+                    device_id: "emulator-5554".to_string(),
+                    platform: TargetPlatform::Android,
+                    endpoint_key: None,
+                    backend: BoxedWarmBackend::new(FocusReportingWarmPhone {
+                        inner: FakeWarmPhone {
+                            actions: Arc::clone(&actions_c),
+                            screen_reads: Arc::new(AtomicUsize::new(0)),
+                        },
+                        focus,
+                        search_text: "Search".to_string(),
+                    }),
+                })
+            })),
+            resolver: Some(Arc::new(|_global: &GlobalOptions| {
+                Ok((TargetPlatform::Android, "emulator-5554".to_string(), None))
+            })),
+        })
+        .expect("start warm daemon");
+
+        let sock_str = sock_path.to_string_lossy().into_owned();
+        let run_cli = |args: &[&str]| {
+            let mut full: Vec<String> = vec!["--daemon-sock".into(), sock_str.clone()];
+            full.extend(args.iter().map(|a| (*a).to_string()));
+            let parsed = parse_args(&full).expect("parse args");
+            dispatch_command(&parsed.global, &parsed.command)
+        };
+
+        let mut type_args = vec!["type", "6", "--text", "Search", "--clear"];
+        type_args.extend_from_slice(extra_args);
+        let result = run_cli(&type_args);
+
+        let _ = run_cli(&["daemon", "stop"]);
+        handle.wait_for_exit().expect("daemon exited");
+        let taken = actions.lock().expect("actions lock").clone();
+        (result, taken)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_type_without_verify_never_blocks_on_focus_kept() {
+        let off_screen = TapFocus::Kept(Some([335, 227, 165, -741]));
+        let (result, actions) = type_through_daemon_with_focus_report(off_screen, &[]);
+        let out = result.expect("default type without --verify must not block");
+        assert!(out.text.starts_with("ok: typed into"), "{}", out.text);
+        assert_eq!(actions, vec!["tap:440,310", "type:6:clear=true"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_type_verify_fails_and_types_nothing_when_input_focus_stays_on_another_field() {
+        let off_screen = TapFocus::Kept(Some([335, 227, 165, -741]));
+        let (result, actions) =
+            type_through_daemon_with_focus_report(off_screen, &["--verify", "--submit"]);
+        let err = result.expect_err("type --verify must fail when focus stayed elsewhere");
+        assert_eq!(err.code, "not_focused");
+        assert!(
+            err.message.contains("a field that is off screen kept it")
+                && err.message.contains("nothing was typed or cleared"),
+            "{}",
+            err.message
+        );
+        assert!(err.hint.as_deref().is_some_and(|h| h.contains("again")));
+        assert_eq!(actions, vec!["tap_text_field:440,310:humanize=false"]);
+
+        let visible = TapFocus::Kept(Some([40, 900, 800, 100]));
+        let (result, actions) =
+            type_through_daemon_with_focus_report(visible, &["--verify", "--humanize"]);
+        let err =
+            result.expect_err("humanized type --verify must fail when focus stayed elsewhere");
+        assert_eq!(err.code, "not_focused");
+        assert!(
+            err.message
+                .contains("the field at [40, 900, 800, 100] kept it"),
+            "{}",
+            err.message
+        );
+        assert_eq!(actions, vec!["tap_text_field:440,310:humanize=true"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_type_verify_types_after_one_tap_when_input_focus_followed() {
+        for focus in [TapFocus::Taken, TapFocus::Unknown] {
+            let (result, actions) = type_through_daemon_with_focus_report(focus, &["--verify"]);
+            let out = result.expect("type --verify succeeds");
+            assert!(out.text.starts_with("ok: typed into"), "{}", out.text);
+            assert!(out.text.contains("(verified)"), "{}", out.text);
+            assert_eq!(
+                actions,
+                vec!["tap_text_field:440,310:humanize=false", "type:6:clear=true"],
+                "{focus:?}"
+            );
         }
     }
 
@@ -18891,6 +19905,9 @@ mod daemon_and_android_dex_tests {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             };
             self.inner.screen_reads.fetch_add(1, Ordering::SeqCst);
@@ -19498,6 +20515,9 @@ mod daemon_and_android_dex_tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 }],
                 formatted: None,
@@ -20666,6 +21686,9 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -20681,6 +21704,9 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -20696,6 +21722,9 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: true,
                     },
                     InteractElement {
@@ -20711,6 +21740,9 @@ mod daemon_and_android_dex_tests {
                         selected: Some(false),
                         disabled: None,
                         focused: None,
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: true,
                     },
                 ],
@@ -20742,6 +21774,9 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -20757,6 +21792,9 @@ mod daemon_and_android_dex_tests {
                         selected: Some(false),
                         disabled: None,
                         focused: None,
+                        password: None,
+                        scrollable: None,
+                        hint: None,
                         clickable: true,
                     },
                 ],
@@ -21441,7 +22479,7 @@ mod daemon_and_android_dex_tests {
         let log = dir.path().join("adb.log");
         let stub = dir.path().join("stub-adb.sh");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\ncase \"$*\" in\n  *\"deviceidle get screen\"*) printf '{screen}\\n' ;;\n  *\"uiautomator dump --windows\"*) printf '%s' '{dump}' ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\ncase \"$*\" in\n  *\"deviceidle get screen\"*) printf '{screen}\\n' ;;\n  *\"uiautomator dump\"*) printf '%s' '{dump}' ;;\nesac\nexit 0\n",
             log = log.display()
         );
         std::fs::write(&stub, script).expect("write stub adb");
@@ -22160,6 +23198,9 @@ mod vision_hybrid_tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            scrollable: None,
+            hint: None,
             clickable: false,
         };
         let raw_ax = RawScreen {
@@ -22332,6 +23373,7 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn vision_png_codec_som_overlay_and_no_clobber_output() {
         let base_png = make_canvas_png(
             240,
@@ -22360,6 +23402,9 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -22375,6 +23420,9 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 },
             ],
@@ -22543,6 +23591,9 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             }],
             formatted: None,
@@ -23067,6 +24118,9 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                scrollable: None,
+                hint: None,
                 clickable: false,
             }],
             formatted: None,
@@ -23707,6 +24761,9 @@ fn daemon_endpoint_change_invalidates_persisted_snapshot_and_bounds_resolver_tim
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 }],
                 formatted: None,
@@ -24488,6 +25545,9 @@ fn daemon_discovered_wda_endpoint_change_invalidates_refs_and_reopens_actor() {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    scrollable: None,
+                    hint: None,
                     clickable: false,
                 }],
                 formatted: None,
@@ -27374,6 +28434,9 @@ fn claim_wait_timeout_force_and_shared_lease_store_behavior() {
     .expect("release forced claim");
     assert_eq!(released.fencing_token, 2);
 
+    let _env_guard = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _guard = ScopedEnvVar::set(LEASES_FILE_ENV, store_path.to_str().expect("utf8 path"));
     let md_global = GlobalOptions {
         format: OutputFormat::Markdown,
