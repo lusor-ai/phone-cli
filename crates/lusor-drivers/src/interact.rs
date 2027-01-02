@@ -1875,7 +1875,8 @@ fn normalize_words(raw: &str) -> String {
 }
 
 /// Drops invisible format characters, collapses whitespace runs into one space, trims both ends,
-/// and folds Unicode hyphens onto `-`. Keeps letter case, unlike [`normalize_words`].
+/// and folds Unicode hyphens onto `-` and the ellipsis `…` (U+2026) onto `...`. Keeps letter case,
+/// unlike [`normalize_words`].
 fn collapse_words(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut need_space = false;
@@ -1895,6 +1896,7 @@ fn collapse_words(raw: &str) -> String {
         }
         match ch {
             '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2212}' => out.push('-'),
+            '\u{2026}' => out.push_str("..."),
             other => out.push(other),
         }
     }
@@ -4190,6 +4192,35 @@ mod tests {
             match_elements(&els, &Selector::text("Harlem Line")).len(),
             1
         );
+    }
+
+    #[test]
+    fn folds_ellipsis_in_text_and_desc_selectors() {
+        let single = vec![
+            sample_el("Search\u{2026}", None, None, "Button", [0, 0, 100, 40]),
+            sample_el("", Some("More\u{2026}"), None, "Button", [0, 50, 100, 40]),
+        ];
+        let dots = vec![
+            sample_el("Search...", None, None, "Button", [0, 0, 100, 40]),
+            sample_el("", Some("More..."), None, "Button", [0, 50, 100, 40]),
+        ];
+
+        // Either spelling in the selector matches either spelling in the label.
+        for els in [&single, &dots] {
+            for suffix in ["...", "\u{2026}"] {
+                let text = format!("Search{suffix}");
+                let desc = format!("More{suffix}");
+                assert_eq!(match_elements(els, &Selector::text(&text)).len(), 1);
+                assert_eq!(match_elements(els, &Selector::desc(&desc)).len(), 1);
+                assert_eq!(
+                    match_elements(els, &Selector::text(&text).with_exact(false)).len(),
+                    1
+                );
+            }
+            // The ellipsis is folded, not dropped, so exact matching stays exact.
+            assert_eq!(match_elements(els, &Selector::text("Search")).len(), 0);
+            assert_eq!(match_elements(els, &Selector::text("Search..")).len(), 0);
+        }
     }
 
     #[test]
