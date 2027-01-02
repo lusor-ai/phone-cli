@@ -585,11 +585,13 @@ mod tests {
             id: id.map(ToString::to_string),
             class: class.to_string(),
             value: None,
+            hint: None,
             range: None,
             checked: None,
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable: true,
         }
     }

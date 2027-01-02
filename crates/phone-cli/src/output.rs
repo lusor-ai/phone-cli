@@ -947,6 +947,19 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
                 let _ = write!(out, " value=\"{escaped}\"");
             }
         }
+        if let Some(hint) = &el.hint {
+            let trimmed = trim_js_whitespace(hint);
+            let dup_label = el
+                .semantic_label()
+                .is_some_and(|lbl| labels_equivalent(&lbl, trimmed));
+            if !trimmed.is_empty() && !dup_label {
+                let escaped = escape_inline(trimmed);
+                let _ = write!(out, " hint=\"{escaped}\"");
+            }
+        }
+        if el.password == Some(true) {
+            out.push_str(" password");
+        }
         if el.checked == Some(true) {
             out.push_str(" checked");
         }
@@ -1060,7 +1073,8 @@ fn append_markdown_element(
     let has_state = el.checked == Some(true)
         || el.selected == Some(true)
         || el.disabled == Some(true)
-        || el.focused == Some(true);
+        || el.focused == Some(true)
+        || el.password == Some(true);
 
     if !interactive && text.is_none() && desc.is_none() && val.is_none() && !has_state {
         return false;
@@ -1141,6 +1155,9 @@ fn append_markdown_element(
     }
     if el.focused == Some(true) {
         out.push_str(" `[focused]`");
+    }
+    if el.password == Some(true) {
+        out.push_str(" `[password]`");
     }
     if let Some(occ_ref) = occluded_by {
         let _ = write!(out, " `[occluded by {occ_ref}]`");
@@ -1233,6 +1250,9 @@ fn element_to_json(el: &InteractElement, idx: usize, occluded_by: Option<&str>) 
     if let Some(v) = &el.value {
         obj.insert("value".to_string(), json!(v));
     }
+    if let Some(h) = &el.hint {
+        obj.insert("hint".to_string(), json!(h));
+    }
     if let Some(c) = el.checked {
         obj.insert("checked".to_string(), json!(c));
     }
@@ -1244,6 +1264,9 @@ fn element_to_json(el: &InteractElement, idx: usize, occluded_by: Option<&str>) 
     }
     if let Some(f) = el.focused {
         obj.insert("focused".to_string(), json!(f));
+    }
+    if let Some(p) = el.password {
+        obj.insert("password".to_string(), json!(p));
     }
     if let Some(occ_ref) = occluded_by {
         obj.insert("occluded_by".to_string(), json!(occ_ref));
@@ -1374,11 +1397,13 @@ mod tests {
             id: id.map(str::to_string),
             class: class.to_string(),
             value: None,
+            hint: None,
             range: None,
             checked: None,
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable,
         }
     }
@@ -2248,6 +2273,8 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            hint: None,
+            password: None,
             clickable: false,
         });
         for (idx, el) in elements.iter_mut().enumerate() {
@@ -2309,6 +2336,8 @@ mod tests {
                 id: None,
                 value: None,
                 frame,
+                hint: None,
+                password: None,
                 clickable: false,
                 checked: None,
                 disabled: None,
@@ -2520,6 +2549,8 @@ mod tests {
             id: id.map(str::to_string),
             value: None,
             frame: [0, 0, 100, 40],
+            hint: None,
+            password: None,
             clickable: false,
             checked: None,
             disabled,
@@ -2578,6 +2609,8 @@ mod tests {
             id: id.map(str::to_string),
             value: None,
             frame,
+            hint: None,
+            password: None,
             clickable: false,
             checked: None,
             disabled: None,
@@ -2824,5 +2857,83 @@ mod tests {
         assert!(compact.contains("[e2] view selected"), "{compact}");
         assert!(!compact.contains("First"), "{compact}");
         assert!(!compact.contains("Second"), "{compact}");
+    }
+
+    #[test]
+    fn snapshot_outputs_preserve_password_flag_and_non_secret_hint() {
+        let mut user_empty = make_drive_el(
+            "e15",
+            "android.widget.EditText",
+            Some("Email or Username"),
+            None,
+            None,
+            [37, 603, 1006, 169],
+            true,
+        );
+        user_empty.hint = Some("Email or Username".to_string());
+
+        let mut user_filled = make_drive_el(
+            "e16",
+            "android.widget.EditText",
+            Some("alice@example.com"),
+            None,
+            None,
+            [37, 603, 1006, 169],
+            true,
+        );
+        user_filled.hint = Some("Email or Username".to_string());
+
+        let mut password_field = make_drive_el(
+            "e19",
+            "android.widget.EditText",
+            None,
+            None,
+            None,
+            [37, 825, 1006, 169],
+            true,
+        );
+        password_field.password = Some(true);
+        password_field.selected = None;
+        user_empty.selected = None;
+        user_filled.selected = None;
+
+        let screen = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.poshmark.app".to_string()),
+            elements: vec![user_empty, user_filled, password_field],
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, true);
+        assert!(
+            compact.contains("[e15] input \"Email or Username\""),
+            "{compact}"
+        );
+        assert!(
+            !compact.contains("[e15] input \"Email or Username\" hint="),
+            "should not duplicate hint when text already equals hint: {compact}"
+        );
+        assert!(
+            compact.contains("[e16] input \"alice@example.com\" hint=\"Email or Username\""),
+            "{compact}"
+        );
+        assert!(compact.contains("[e19] input password"), "{compact}");
+
+        let json = snapshot_to_json(&screen, true);
+        let elems = json["elements"].as_array().expect("elements array");
+        assert_eq!(elems[0]["hint"], "Email or Username");
+        assert!(elems[0].get("password").is_none());
+        assert_eq!(elems[1]["text"], "alice@example.com");
+        assert_eq!(elems[1]["hint"], "Email or Username");
+        assert_eq!(elems[2]["password"], true);
+        assert!(elems[2].get("hint").is_none());
+        assert!(elems[2].get("text").is_none());
+
+        let markdown = format_snapshot_markdown(&screen, true);
+        assert!(
+            markdown.contains("- **[e19]** `input` `[password]`"),
+            "{markdown}"
+        );
     }
 }

@@ -1358,11 +1358,13 @@ pub fn parse_snapshot_response(value: &Value) -> Result<RawScreen, CliError> {
             id,
             class: role,
             value: value_str,
+            hint: None,
             range,
             checked,
             selected: selected.then_some(true),
             disabled: (!enabled).then_some(true),
             focused: focused.then_some(true),
+            password: None,
             clickable: false,
         });
     }

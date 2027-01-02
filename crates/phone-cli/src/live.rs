@@ -4570,6 +4570,8 @@ mod tests {
                     selected: None,
                     disabled: Some(false),
                     focused: Some(true),
+                    hint: None,
+                    password: None,
                     clickable: true,
                 }],
                 formatted: None,

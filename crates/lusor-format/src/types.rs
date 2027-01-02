@@ -111,6 +111,9 @@ pub struct StructuredNode {
     /// Node text content.
     #[serde(default)]
     pub text: Option<String>,
+    /// Non-secret placeholder/hint text when reported by an Android input field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// Accessibility content description.
     #[serde(default)]
     pub content_desc: Option<String>,

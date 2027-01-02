@@ -1302,6 +1302,8 @@ fn build_x86sim_element(
         selected,
         disabled,
         focused,
+        hint: None,
+        password: None,
         clickable,
     })
 }
@@ -1417,11 +1419,13 @@ fn parse_text_snapshot_line(line: &str) -> Option<(String, InteractElement)> {
             id,
             class,
             value: None,
+            hint: None,
             range: None,
             checked: None,
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable: false,
         },
     ))

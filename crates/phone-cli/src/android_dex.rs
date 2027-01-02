@@ -2101,6 +2101,7 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
             class_name,
             resource_id,
             text,
+            hint: placeholder.map(ToString::to_string),
             content_desc,
             bounds,
             depth,
@@ -3500,5 +3501,60 @@ mod tests {
         assert!(layered_idx("Background Button") < layered_idx("Dialog OK"));
         assert_eq!(layered_occ[layered_idx("Dialog OK")], None);
         assert!(layered_occ[layered_idx("Background Button")].is_some());
+    }
+
+    #[test]
+    fn parse_dex_capture_preserves_password_flag_and_non_secret_hint() {
+        let capture = serde_json::json!({
+            "package_name": "com.poshmark.app",
+            "screen": { "width": 1080, "height": 2400 },
+            "nodes": [
+                {
+                    "stable_id": "node_001",
+                    "class_name": "android.widget.EditText",
+                    "text": "",
+                    "hint": "Email or Username",
+                    "bounds": { "left": 37, "top": 603, "right": 1043, "bottom": 772 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "focusable": true, "enabled": true, "password": false }
+                },
+                {
+                    "stable_id": "node_002",
+                    "class_name": "android.widget.EditText",
+                    "text": "alice@example.com",
+                    "hint": "Email or Username",
+                    "bounds": { "left": 37, "top": 603, "right": 1043, "bottom": 772 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "focusable": true, "enabled": true, "password": false }
+                },
+                {
+                    "stable_id": "node_003",
+                    "class_name": "android.widget.EditText",
+                    "text": "",
+                    "hint": "Password",
+                    "bounds": { "left": 37, "top": 825, "right": 1043, "bottom": 994 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "focusable": true, "enabled": true, "password": true }
+                }
+            ]
+        });
+
+        let raw = parse_dex_capture_to_raw_screen(&capture).expect("parse dex capture");
+        assert_eq!(raw.elements.len(), 3);
+
+        assert_eq!(raw.elements[0].text.as_deref(), Some("Email or Username"));
+        assert_eq!(raw.elements[0].hint.as_deref(), Some("Email or Username"));
+        assert_eq!(raw.elements[0].password, None);
+
+        assert_eq!(raw.elements[1].text.as_deref(), Some("alice@example.com"));
+        assert_eq!(raw.elements[1].hint.as_deref(), Some("Email or Username"));
+        assert_eq!(raw.elements[1].password, None);
+
+        assert_eq!(raw.elements[2].text.as_deref(), Some(""));
+        assert_eq!(raw.elements[2].hint, None);
+        assert_eq!(raw.elements[2].password, Some(true));
     }
 }

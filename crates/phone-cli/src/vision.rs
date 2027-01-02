@@ -3388,11 +3388,13 @@ pub fn fuse_ax_and_vision_with_image(
             id: Some(format!("vision:{}", vb.source)),
             class: class.to_string(),
             value: visual_hash,
+            hint: None,
             range: None,
             checked: None,
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable: false,
         });
     }

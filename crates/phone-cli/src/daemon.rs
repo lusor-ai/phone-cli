@@ -4144,11 +4144,16 @@ fn parse_legacy_snapshot_json(
                 .get("value")
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
+            hint: item
+                .get("hint")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
             range: None,
             checked: item.get("checked").and_then(Value::as_bool),
             selected: item.get("selected").and_then(Value::as_bool),
             disabled: item.get("disabled").and_then(Value::as_bool),
             focused: item.get("focused").and_then(Value::as_bool),
+            password: item.get("password").and_then(Value::as_bool),
             clickable: false,
         });
     }
@@ -4556,6 +4561,8 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    hint: None,
+                    password: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -4571,6 +4578,8 @@ mod tests {
                     selected: Some(true),
                     disabled: None,
                     focused: None,
+                    hint: None,
+                    password: None,
                     clickable: true,
                 },
             ],

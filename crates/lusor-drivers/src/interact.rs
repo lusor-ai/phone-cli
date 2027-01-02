@@ -41,7 +41,7 @@ pub struct Point {
 }
 
 /// One addressable UI element inside a [`SnapshotScreen`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct InteractElement {
     /// Generational snapshot reference (`e0`, `e1`, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +62,9 @@ pub struct InteractElement {
     /// Current control value if reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// Non-secret placeholder/hint text when reported by the Android Helper DEX.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// Numeric range metadata for sliders and progress bars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<NodeRange>,
@@ -77,6 +80,9 @@ pub struct InteractElement {
     /// Focused state when reported (for example Android `focused="true"` or iOS focus trait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused: Option<bool>,
+    /// Whether the element is a password input field (`password="true"` on Android).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<bool>,
     /// Clickable state when reported (for example Android `clickable="true"`).
     /// Skipped during serialization so the public element JSON schema stays unchanged.
     #[serde(skip)]
@@ -89,6 +95,7 @@ impl InteractElement {
     pub fn from_structured_node(node: &StructuredNode) -> Self {
         let width = node.bounds.right.saturating_sub(node.bounds.left);
         let height = node.bounds.bottom.saturating_sub(node.bounds.top);
+        let is_password = node.flags.password == Some(true);
         Self {
             r#ref: None,
             frame: [node.bounds.left, node.bounds.top, width, height],
@@ -97,11 +104,13 @@ impl InteractElement {
             id: node.resource_id.clone(),
             class: node.class_name.clone(),
             value: None,
+            hint: if is_password { None } else { node.hint.clone() },
             range: node.range,
             checked: node.flags.checked,
             selected: node.flags.selected,
             disabled: (!node.flags.enabled).then_some(true),
             focused: node.flags.focused.then_some(true),
+            password: is_password.then_some(true),
             clickable: node.flags.clickable,
         }
     }
@@ -3316,11 +3325,13 @@ mod tests {
             id: id.map(ToString::to_string),
             class: cls.to_string(),
             value: None,
+            hint: None,
             range: None,
             checked: None,
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable: false,
         }
     }
@@ -5444,11 +5455,13 @@ mod tests {
                     id: None,
                     class: "android.widget.Button".to_string(),
                     value: None,
+                    hint: None,
                     range: None,
                     checked: None,
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
                     clickable: true,
                 }],
                 formatted: None,
