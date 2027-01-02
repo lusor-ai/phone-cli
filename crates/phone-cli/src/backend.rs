@@ -1179,6 +1179,10 @@ impl InteractBackend for LocalAdbBackend {
         }
     }
 
+    fn navigation_bar_blocks(&mut self, point: Point) -> bool {
+        matches!(&self.transport, AdbTransportMode::System(client) if client.navigation_bar_blocks(point.x, point.y))
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         if point.x >= 0 && point.y >= 0 {
             if let Some(dex) = self.ensure_dex() {
@@ -5190,6 +5194,10 @@ impl InteractBackend for LocalEngineBackend {
         self.inner.text_input_connected()
     }
 
+    fn navigation_bar_blocks(&mut self, point: Point) -> bool {
+        self.inner.navigation_bar_blocks(point)
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.check_active_lease()?;
         self.inner.tap(point)
@@ -5535,6 +5543,14 @@ impl InteractBackend for BoxedLocalBackend {
             Self::Vphone(b) => b.text_input_connected(),
             Self::X86sim(b) => b.text_input_connected(),
             Self::MacOs(b) => b.text_input_connected(),
+        }
+    }
+
+    fn navigation_bar_blocks(&mut self, point: Point) -> bool {
+        if let Self::Android(b) = self {
+            b.navigation_bar_blocks(point)
+        } else {
+            false
         }
     }
 

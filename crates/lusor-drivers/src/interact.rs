@@ -1238,6 +1238,11 @@ pub trait InteractBackend {
     /// Returns a descriptive error string on driver failure.
     fn tap(&mut self, point: Point) -> Result<(), String>;
 
+    /// True only when the platform confirms a navigation window takes this point.
+    fn navigation_bar_blocks(&mut self, _point: Point) -> bool {
+        false
+    }
+
     /// Taps an element resolved from an active snapshot reference (`ref_id`, `seq`).
     ///
     /// Local drivers inherit the default coordinate [`Self::tap`] implementation. Remote
@@ -2828,6 +2833,29 @@ impl<B: InteractBackend> InteractEngine<B> {
         })
     }
 
+    fn guard_navigation_tap(&mut self, resolved: &ResolvedTarget) -> Result<(), InteractError> {
+        if resolved.element.is_none() || self.backend.platform() != Platform::Android {
+            return Ok(());
+        }
+        let point = resolved.point;
+        if let Some(size) = self.active_snapshot.as_ref().and_then(|s| s.size) {
+            let (width, height) = (i64::from(size.width), i64::from(size.height));
+            let (x, y) = (i64::from(point.x), i64::from(point.y));
+            if width > 0 && height > 0 && y * 8 < height * 7 && x * 8 >= width && x * 8 < width * 7
+            {
+                return Ok(());
+            }
+        }
+        if self.backend.navigation_bar_blocks(point) {
+            self.invalidate();
+            return Err(InteractError::InvalidFrame(
+                "target point is under the Android navigation bar; scroll it into view and retry"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolves `target`, invalidates the active snapshot, and dispatches a tap at box center.
     ///
     /// # Errors
@@ -2835,6 +2863,7 @@ impl<B: InteractBackend> InteractEngine<B> {
     /// Returns target resolution errors (including [`InteractError::StaleRef`]) or driver errors.
     pub fn tap(&mut self, target: &Target) -> Result<ResolvedTarget, InteractError> {
         let resolved = self.resolve_target_for(target, SelectorIntent::Tap)?;
+        self.guard_navigation_tap(&resolved)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         self.invalidate();
         if let (Some(ref_id), Some(seq)) = (resolved.r#ref.as_deref(), snapshot_seq) {
@@ -2858,6 +2887,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         target: &Target,
     ) -> Result<HumanizedTapDispatch, InteractError> {
         let mut resolved = self.resolve_target_for(target, SelectorIntent::Tap)?;
+        self.guard_navigation_tap(&resolved)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
         self.invalidate();
@@ -3236,6 +3266,10 @@ mod tests {
         fn read_screen(&mut self) -> Result<RawScreen, String> {
             self.calls.push(Call::ReadScreen);
             Ok(self.screen.clone())
+        }
+
+        fn navigation_bar_blocks(&mut self, point: Point) -> bool {
+            self.screen.app.as_deref() == Some("local.lusor153") && point.y >= 2274
         }
 
         fn tap(&mut self, point: Point) -> Result<(), String> {
@@ -4151,6 +4185,39 @@ mod tests {
                 [234, 529, 196, 61],
             ),
         ]
+    }
+
+    #[test]
+    fn navigation_bar_blocks_without_a_tree_node() {
+        let mut backend = MockBackend::new(
+            Platform::Android,
+            vec![sample_el(
+                "Show results",
+                None,
+                None,
+                "android.widget.Button",
+                [530, 2270, 470, 80],
+            )],
+        );
+        backend.screen.app = Some("local.lusor153".to_string());
+        let mut engine = InteractEngine::new(backend);
+        let target = Target::Selector(Selector::text("Show results"));
+        assert!(matches!(
+            engine.tap(&target),
+            Err(InteractError::InvalidFrame(_))
+        ));
+        assert!(matches!(
+            engine.tap_humanized(&target),
+            Err(InteractError::InvalidFrame(_))
+        ));
+        assert!(engine
+            .backend()
+            .calls
+            .iter()
+            .all(|c| matches!(c, Call::ReadScreen)));
+        engine
+            .tap(&Target::Coords(Point { x: 765, y: 2310 }))
+            .expect("explicit coordinates");
     }
 
     #[test]

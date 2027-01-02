@@ -2399,6 +2399,49 @@ fn extract_direct_ui_xml(raw: &str) -> Option<&str> {
     None
 }
 
+fn navigation_hit(dump: &str, x: i32, y: i32) -> bool {
+    dump.lines().any(|line|{
+        if !line.contains(" NavigationBar0',") || !line.contains("displayId=0,")
+            || !line.contains("TRUSTED_OVERLAY") || line.contains("NOT_TOUCHABLE")
+            || line.contains("NOT_VISIBLE") || line.contains("NO_INPUT_CHANNEL") || line.contains("SPY") {
+            return false;
+        }
+        let Some((_,region))=line.split_once("touchableRegion=") else {return false;};
+        let Some((rect,_))=region.split_once(", ownerPid=") else {return false;};
+        let Some((first,last))=rect.strip_prefix('[').and_then(|s|s.strip_suffix(']')).and_then(|s|s.split_once("][")) else {return false;};
+        let pair=|s:&str|->Option<(i32,i32)> {let (a,b)=s.split_once(',')?;Some((a.parse().ok()?,b.parse().ok()?))};
+        matches!((pair(first),pair(last)),(Some((left,top)),Some((right,bottom))) if (left..right).contains(&x) && (top..bottom).contains(&y))
+    })
+}
+
+#[test]
+fn navigation_bar_checks_touch_region_not_visual_bounds() {
+    let line="name='320fc5a NavigationBar0', id=89, displayId=0, inputConfig=TRUSTED_OVERLAY, frame=[0,2274][1080,2400], touchableRegion=[0,2274][1080,2400], ownerPid=768";
+    assert!(navigation_hit(line, 765, 2310));
+    assert!(navigation_hit(line, 0, 2274));
+    assert!(!navigation_hit(line, 765, 2104));
+    assert!(!navigation_hit(line, 1080, 2310));
+    assert!(!navigation_hit(line, 765, 2400));
+    assert!(!navigation_hit(
+        &line.replace(
+            "touchableRegion=[0,2274][1080,2400]",
+            "touchableRegion=<empty>"
+        ),
+        765,
+        2364
+    ));
+    assert!(!navigation_hit(
+        &line.replace("TRUSTED_OVERLAY", "TRUSTED_OVERLAY | NOT_TOUCHABLE"),
+        765,
+        2310
+    ));
+    assert!(!navigation_hit(
+        &line.replace("displayId=0", "displayId=1"),
+        765,
+        2310
+    ));
+}
+
 impl AdbClient {
     /// Creates an `adb` client bound to a specific device serial.
     #[must_use]
@@ -2738,6 +2781,17 @@ impl AdbClient {
         Ok(parse_text_input_connected(&String::from_utf8_lossy(
             &out.stdout,
         )))
+    }
+
+    /// Check only the default display's live, touchable navigation window.
+    /// Missing or unrecognized data is insufficient to reject a tap.
+    pub fn navigation_bar_blocks(&self, x: i32, y: i32) -> bool {
+        let Ok(out) = self.run_raw_with_timeout(
+            &["shell", "dumpsys input | grep -m 1 -E ' NavigationBar0., .*displayId=0, .*touchableRegion='"],
+            "shell dumpsys input",
+            self.timeout.min(Duration::from_millis(750)),
+        ) else { return false; };
+        navigation_hit(&String::from_utf8_lossy(&out.stdout), x, y)
     }
 
     /// Reads whether the screen is on, or `None` when the device does not report it.

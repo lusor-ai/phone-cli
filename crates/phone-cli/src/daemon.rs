@@ -221,6 +221,10 @@ impl InteractBackend for BoxedWarmBackend {
         self.inner.text_input_connected()
     }
 
+    fn navigation_bar_blocks(&mut self, point: Point) -> bool {
+        self.inner.navigation_bar_blocks(point)
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.inner.tap(point)
     }
