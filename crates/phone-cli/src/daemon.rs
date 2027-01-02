@@ -2061,6 +2061,9 @@ fn ensure_windows_private_token_dir(dir: &Path) -> Result<(), CliError> {
             "(Get-Acl -LiteralPath $env:PHONE_CLI_ACL_PATH).Owner",
         ])
         .env("PHONE_CLI_ACL_PATH", &resolved)
+        // A PowerShell 7 caller exports its own module path, which stops
+        // Windows PowerShell 5.1 from loading the module that has Get-Acl.
+        .env_remove("PSModulePath")
         .stdin(Stdio::null())
         .output()
         .map_err(|err| {
