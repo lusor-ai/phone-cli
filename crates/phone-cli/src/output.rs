@@ -398,30 +398,11 @@ fn has_button_resource_id(id: &str) -> bool {
     matches!(sep, b'.' | b'_' | b'-' | b'/') && word.eq_ignore_ascii_case(b"button")
 }
 
-/// Returns `true` for the iOS Google Maps search entry that is reported as `StaticText` (#172).
-/// A real-device dump exposes this node with accessibility identifier
-/// `SearchHeaderSearchTxtView`. That identifier does not depend on the displayed language,
-/// unlike the English label and prompt.
-fn is_ios_static_text_search_entry(el: &InteractElement) -> bool {
-    let class = el.class.trim();
-    if !(class.eq_ignore_ascii_case("StaticText")
-        || class.eq_ignore_ascii_case("XCUIElementTypeStaticText"))
-    {
-        return false;
-    }
-    el.id
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|id| id == "SearchHeaderSearchTxtView")
-}
-
 /// Returns `true` when an element is likely interactive based on its class, resource ID, and state alone.
 #[must_use]
 pub fn is_element_interactive(el: &InteractElement) -> bool {
     if el.disabled != Some(true)
-        && (el.clickable
-            || el.id.as_deref().is_some_and(has_button_resource_id)
-            || is_ios_static_text_search_entry(el))
+        && (el.clickable || el.id.as_deref().is_some_and(has_button_resource_id))
     {
         return true;
     }
@@ -2906,132 +2887,6 @@ mod tests {
         assert!(compact.contains("[e2] view selected"), "{compact}");
         assert!(!compact.contains("First"), "{compact}");
         assert!(!compact.contains("Second"), "{compact}");
-    }
-
-    #[test]
-    fn interactive_snapshot_keeps_google_maps_ios_search_here_static_text() {
-        // Tree shape reported in #172: the Google Maps search bar is a StaticText
-        // labeled "Query" whose value is "Search here".
-        let tree = "Application, label: 'Maps'\n  StaticText, {{16.0, 62.0}, {358.0, 48.0}}, identifier: 'SearchHeaderSearchTxtView', label: 'Query', value: Search here\n  Button, {{16.0, 130.0}, {90.0, 36.0}}, label: 'Directions'\n  StaticText, {{16.0, 200.0}, {200.0, 24.0}}, label: 'Plain label'\n  StaticText, {{16.0, 240.0}, {200.0, 24.0}}, label: 'Search here', value: Search here\n  StaticText, {{16.0, 280.0}, {200.0, 24.0}}, label: 'Query'\n  StaticText, {{16.0, 320.0}, {358.0, 48.0}}, identifier: 'SearchHeaderSearchTxtView', label: '查询', value: 在此处搜索";
-        let mut elements = lusor_drivers::wda::parse_wda_a11y_tree(tree);
-        for (i, el) in elements.iter_mut().enumerate() {
-            el.r#ref = Some(format!("e{i}"));
-        }
-        let mut disabled_search = elements[0].clone();
-        disabled_search.r#ref = Some("e7".to_string());
-        disabled_search.disabled = Some(true);
-        elements.push(disabled_search);
-        let screen = SnapshotScreen {
-            seq: 1,
-            size: Some(ScreenSize::new(390, 844)),
-            app: Some("com.google.Maps".to_string()),
-            elements,
-            formatted: Some(tree.to_string()),
-        };
-
-        let full = format_snapshot_compact(&screen, false);
-        assert!(
-            full.contains("[e0] text \"Query\" value=\"Search here\""),
-            "{full}"
-        );
-
-        let compact = format_snapshot_compact(&screen, true);
-        assert!(
-            compact.contains("[e0] text \"Query\" value=\"Search here\""),
-            "search bar missing from -i: {compact}"
-        );
-        assert!(compact.contains("[e1] button \"Directions\""), "{compact}");
-        assert!(!compact.contains("Plain label"), "{compact}");
-        assert!(
-            !compact.contains("[e3]"),
-            "plain 'Search here' label kept: {compact}"
-        );
-        assert!(
-            !compact.contains("[e4]"),
-            "'Query' without a value kept: {compact}"
-        );
-        assert!(
-            !compact.contains("[e7]"),
-            "disabled search bar kept: {compact}"
-        );
-        assert!(
-            compact.contains("[e5] text \"查询\" value=\"在此处搜索\""),
-            "localized search bar missing from -i: {compact}"
-        );
-
-        let json_val = snapshot_to_json(&screen, true);
-        let elems = json_val["elements"].as_array().expect("elements array");
-        let refs: Vec<&str> = elems.iter().filter_map(|e| e["ref"].as_str()).collect();
-        assert_eq!(refs, vec!["e0", "e1", "e5"], "{json_val}");
-
-        let md = format_snapshot_markdown(&screen, true);
-        assert!(md.contains("Query"), "{md}");
-        assert!(!md.contains("Plain label"), "{md}");
-    }
-
-    #[test]
-    fn ios_static_text_search_entry_matches_search_header_identifier() {
-        let make = |class: &str, id: Option<&str>, text: Option<&str>, value: Option<&str>| {
-            InteractElement {
-                r#ref: Some("e0".to_string()),
-                class: class.to_string(),
-                text: text.map(str::to_string),
-                desc: None,
-                id: id.map(str::to_string),
-                value: value.map(str::to_string),
-                frame: [16, 62, 358, 48],
-                clickable: false,
-                checked: None,
-                disabled: None,
-                selected: None,
-                focused: None,
-                range: None,
-                hint: None,
-                password: None,
-                scrollable: None,
-            }
-        };
-        // English prompt from the real-device dump.
-        assert!(is_element_interactive(&make(
-            "StaticText",
-            Some("SearchHeaderSearchTxtView"),
-            Some("Query"),
-            Some("Search here")
-        )));
-        // Same identifier with the Chinese label and prompt.
-        assert!(is_element_interactive(&make(
-            "XCUIElementTypeStaticText",
-            Some("SearchHeaderSearchTxtView"),
-            Some("查询"),
-            Some("在此处搜索")
-        )));
-        // English strings alone are not enough without the identifier.
-        assert!(!is_element_interactive(&make(
-            "StaticText",
-            None,
-            Some("Query"),
-            Some("Search here")
-        )));
-        assert!(!is_element_interactive(&make(
-            "android.widget.TextView",
-            Some("SearchHeaderSearchTxtView"),
-            Some("Query"),
-            Some("Search here")
-        )));
-        assert!(!is_element_interactive(&make(
-            "StaticText",
-            Some("RootHeaderMicBtn"),
-            Some("Voice search"),
-            None
-        )));
-        let mut disabled = make(
-            "StaticText",
-            Some("SearchHeaderSearchTxtView"),
-            Some("Query"),
-            Some("Search here"),
-        );
-        disabled.disabled = Some(true);
-        assert!(!is_element_interactive(&disabled));
     }
 
     #[test]
