@@ -82,13 +82,32 @@ impl Drop for AxLive {
     }
 }
 
+/// Most recent healthy complete round, scoped to one screen and a short
+/// freshness window so a degraded read cannot serve a stale pre-navigation tree.
+struct CachedHealthy {
+    els: Vec<axstate::AxElem>,
+    at: Instant,
+    epoch: u64,
+    app_pid: i64,
+    screen: (f64, f64),
+}
+
+/// Maximum age of a cached healthy snapshot and of the last input relative to it.
+const CACHE_TTL: Duration = Duration::from_secs(2);
+/// Extra AX rounds to try on a degraded dump before falling back to the cache.
+const DEGRADED_RETRY_LIMIT: u32 = 2;
+/// Wall-clock bound for degraded-round retries.
+const DEGRADED_RETRY_BUDGET: Duration = Duration::from_secs(4);
+
 #[derive(Default)]
 pub(crate) struct AxReader {
     live: Option<AxLive>,
     ask: Option<Ask>,
-    /// Last non-degraded decoded round. Reused when a mid-transition dump has
-    /// the degraded all-StaticText shape from issue #100.
-    last_healthy: Option<Vec<axstate::AxElem>>,
+    last_healthy: Option<CachedHealthy>,
+    /// Bumped on app launch/kill/reset so cached snapshots never cross screens.
+    epoch: u64,
+    /// Timestamp of the most recent HID input, mirrored from `Session`.
+    last_input: Option<Instant>,
 }
 
 /// Timing and size measurements for one accessibility `/state` read.
@@ -155,6 +174,34 @@ fn abandon_in_flight(live: &AxLive) -> std::result::Result<(Instant, u64), Strin
 
 fn ms(d: Duration) -> u64 {
     d.as_millis() as u64
+}
+
+/// A cached healthy round may only be reused within the same screen and
+/// action epoch, and while both the cache and any action since it are fresh.
+fn cache_fits(
+    prev: &CachedHealthy,
+    epoch: u64,
+    app_pid: i64,
+    screen: (f64, f64),
+    last_input: Option<Instant>,
+    now: Instant,
+) -> bool {
+    prev.epoch == epoch
+        && prev.app_pid == app_pid
+        && prev.screen == screen
+        && now.saturating_duration_since(prev.at) <= CACHE_TTL
+        && last_input.is_none_or(|t| t.saturating_duration_since(prev.at) <= CACHE_TTL)
+}
+
+fn degraded_retry_allowed(
+    retries: u32,
+    now: Instant,
+    retry_deadline: Instant,
+    soft_deadline: Option<Instant>,
+) -> bool {
+    retries < DEGRADED_RETRY_LIMIT
+        && now < retry_deadline
+        && soft_deadline.is_none_or(|at| at > now + QUIET)
 }
 
 async fn open(tcp: &mut AdapterHandle, hs: &RsdHandshake) -> Result<AxLive> {
@@ -286,7 +333,14 @@ impl AxReader {
     pub(crate) fn reset(&mut self) {
         self.live = None;
         self.ask = None;
+        self.invalidate_cache();
+    }
+
+    /// Drop any cached healthy snapshot and retire its epoch (app launch,
+    /// kill, reconnect, or home/lock button).
+    pub(crate) fn invalidate_cache(&mut self) {
         self.last_healthy = None;
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     pub(crate) fn ask(&mut self) -> bool {
@@ -315,6 +369,10 @@ impl AxReader {
 
     pub(crate) fn take_ask(&mut self) -> Option<Ask> {
         self.ask.take()
+    }
+
+    pub(crate) fn note_last_input(&mut self, at: Option<Instant>) {
+        self.last_input = at;
     }
 
     /// Payloads of the next complete round started after the request, once
@@ -562,20 +620,66 @@ impl AxReader {
         Vec<(f64, f64, f64, f64)>,
     )> {
         let t0 = Instant::now();
-        let round = self
+        let mut round = self
             .read_round(tcp, hs, ask, superseded, soft_deadline)
             .await?;
+        let mut decoded = axstate::decode(&round.payloads);
+        let mut degraded = axstate::is_degraded(&decoded);
+        let saw_degraded = degraded;
+        let mut retries = 0u32;
+        let retry_deadline = Instant::now() + DEGRADED_RETRY_BUDGET;
+        while degraded
+            && degraded_retry_allowed(retries, Instant::now(), retry_deadline, soft_deadline)
+        {
+            retries += 1;
+            tokio::time::sleep(QUIET).await;
+            let Ok(next) = self
+                .read_round(tcp, hs, None, superseded, soft_deadline)
+                .await
+            else {
+                break;
+            };
+            round = next;
+            decoded = axstate::decode(&round.payloads);
+            degraded = axstate::is_degraded(&decoded);
+        }
         let t1 = Instant::now();
-        let decoded = axstate::decode(&round.payloads);
-        let degraded = axstate::is_degraded(&decoded);
-        let (els, retained) = if degraded && let Some(prev) = self.last_healthy.as_ref() {
-            (prev.clone(), true)
-        } else {
-            if !degraded {
-                self.last_healthy = Some(decoded.clone());
+        let rendered_degraded = axstate::render(&decoded);
+        let (els, retained) = if degraded {
+            let reuse = self.last_healthy.as_ref().filter(|prev| {
+                cache_fits(
+                    prev,
+                    self.epoch,
+                    rendered_degraded.app_pid,
+                    rendered_degraded.screen,
+                    self.last_input,
+                    Instant::now(),
+                )
+            });
+            if let Some(prev) = reuse {
+                log::warn!(
+                    "AX degraded round after {retries} retries; reusing cached healthy snapshot"
+                );
+                (prev.els.clone(), true)
+            } else {
+                log::warn!(
+                    "AX degraded round after {retries} retries; no valid cached healthy snapshot"
+                );
+                (decoded, false)
             }
+        } else {
+            self.last_healthy = Some(CachedHealthy {
+                els: decoded.clone(),
+                at: Instant::now(),
+                epoch: self.epoch,
+                app_pid: rendered_degraded.app_pid,
+                screen: rendered_degraded.screen,
+            });
             (decoded, false)
         };
+        if saw_degraded && !degraded {
+            log::warn!("AX degraded round recovered after {retries} retries");
+        }
         let r = axstate::render(&els);
         let (rounds, dropped) = self
             .live
@@ -610,6 +714,8 @@ impl AxReader {
             "payload_bytes": timing.payload_bytes,
             "rounds_seen": timing.rounds_seen,
             "rounds_dropped_at_cap": timing.rounds_dropped,
+            "degraded_round": saw_degraded,
+            "degraded_retries": retries,
             "retained_previous_snapshot": retained,
             "both": both,
             "retries": { "resent": timing.resent, "reopened": timing.reopened },
@@ -628,5 +734,90 @@ impl AxReader {
             j["a11y_tree_full"] = serde_json::Value::String(r.tree.clone());
         }
         Ok((j, timing, round.used_ask, r.screen, r.frames))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cached(now: Instant, epoch: u64, app_pid: i64, screen: (f64, f64)) -> CachedHealthy {
+        CachedHealthy {
+            els: vec![],
+            at: now,
+            epoch,
+            app_pid,
+            screen,
+        }
+    }
+
+    #[test]
+    fn cached_healthy_fits_only_same_screen_epoch_and_fresh_input() {
+        let now = Instant::now();
+        let prev = cached(now, 3, 42, (440.0, 956.0));
+        assert!(cache_fits(&prev, 3, 42, (440.0, 956.0), None, now));
+        assert!(cache_fits(
+            &prev,
+            3,
+            42,
+            (440.0, 956.0),
+            Some(now + Duration::from_millis(500)),
+            now + Duration::from_millis(1500)
+        ));
+        assert!(!cache_fits(&prev, 4, 42, (440.0, 956.0), None, now));
+        assert!(!cache_fits(&prev, 3, 43, (440.0, 956.0), None, now));
+        assert!(!cache_fits(&prev, 3, 42, (440.0, 800.0), None, now));
+        assert!(!cache_fits(
+            &prev,
+            3,
+            42,
+            (440.0, 956.0),
+            None,
+            now + CACHE_TTL + Duration::from_millis(1)
+        ));
+        assert!(!cache_fits(
+            &prev,
+            3,
+            42,
+            (440.0, 956.0),
+            Some(now + CACHE_TTL + Duration::from_millis(1)),
+            now + CACHE_TTL + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn invalidate_and_reset_retire_cached_snapshot_epoch() {
+        let mut reader = AxReader::default();
+        assert_eq!(reader.epoch, 0);
+        reader.epoch = 7;
+        reader.last_healthy = Some(cached(Instant::now(), 7, 1, (100.0, 200.0)));
+        reader.invalidate_cache();
+        assert!(reader.last_healthy.is_none());
+        assert_eq!(reader.epoch, 8);
+        reader.last_healthy = Some(cached(Instant::now(), 8, 1, (100.0, 200.0)));
+        reader.reset();
+        assert!(reader.last_healthy.is_none());
+        assert_eq!(reader.epoch, 9);
+    }
+
+    #[test]
+    fn degraded_retry_is_bounded_by_count_and_budget() {
+        let now = Instant::now();
+        let deadline = now + DEGRADED_RETRY_BUDGET;
+        assert!(degraded_retry_allowed(0, now, deadline, None));
+        assert!(degraded_retry_allowed(
+            DEGRADED_RETRY_LIMIT - 1,
+            now,
+            deadline,
+            None
+        ));
+        assert!(!degraded_retry_allowed(
+            DEGRADED_RETRY_LIMIT,
+            now,
+            deadline,
+            None
+        ));
+        assert!(!degraded_retry_allowed(0, deadline, deadline, None));
+        assert!(!degraded_retry_allowed(0, now, deadline, Some(now + QUIET)));
     }
 }

@@ -2954,6 +2954,7 @@ impl Session {
 
     /// Press a hardware button (`Home`, `Lock`, `VolumeUp`, `VolumeDown`).
     pub async fn press_button(&mut self, b: Button) -> Result<()> {
+        self.ax.invalidate_cache();
         self.indigo("button", VERB_TIMEOUT, async |i| {
             hid::press_button(i, b).await
         })
@@ -3002,6 +3003,7 @@ impl Session {
         )
         .await?;
         self.front.launched(bundle_id, pid);
+        self.ax.invalidate_cache();
         Ok(pid as i64)
     }
 
@@ -3024,6 +3026,7 @@ impl Session {
         .await?;
         if let Some(pid) = pid {
             self.front.killed(pid);
+            self.ax.invalidate_cache();
         }
         Ok(pid)
     }
@@ -3256,6 +3259,7 @@ impl Session {
             ));
         }
         let ax = &mut self.ax;
+        ax.note_last_input(last_input);
         let r = guarded(
             &mut self.conn,
             &mut self.poisoned,

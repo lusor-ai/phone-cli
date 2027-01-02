@@ -539,6 +539,21 @@ pub fn render(els: &[AxElem]) -> Rendered {
 /// The Lusor `/state` payload. `package` is resolved by the caller (pid →
 /// bundle id via appservice).
 pub fn state_json(r: &Rendered, package: &str, metrics: serde_json::Value) -> serde_json::Value {
+    let degraded = metrics
+        .get("degraded_round")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let warning = degraded.then(|| {
+        if metrics
+            .get("retained_previous_snapshot")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            "AX degraded round: reused cached healthy snapshot from the same screen"
+        } else {
+            "AX degraded round: no healthy snapshot available"
+        }
+    });
     serde_json::json!({
         "a11y_tree": r.tree,
         "phone_state": {
@@ -551,6 +566,7 @@ pub fn state_json(r: &Rendered, package: &str, metrics: serde_json::Value) -> se
         "device_context": {
             "screen_bounds": { "width": r.screen.0.round() as i64, "height": r.screen.1.round() as i64 },
         },
+        "warning": warning,
         "metrics": metrics,
     })
 }
@@ -783,5 +799,35 @@ mod tests {
         );
         let j = state_json(&r, "com.google.ios.youtube", serde_json::json!({}));
         assert_eq!(j["phone_state"]["keyboardVisible"], true);
+    }
+
+    #[test]
+    fn state_json_warns_on_degraded_round() {
+        let els = decode(&round(&youtube_search_elems(false)));
+        let r = render(&els);
+        let healthy = state_json(&r, "com.google.ios.youtube", serde_json::json!({}));
+        assert!(healthy["warning"].is_null());
+
+        let degraded_no_cache = state_json(
+            &r,
+            "com.google.ios.youtube",
+            serde_json::json!({ "degraded_round": true, "retained_previous_snapshot": false }),
+        );
+        assert!(
+            degraded_no_cache["warning"]
+                .as_str()
+                .is_some_and(|w| w.contains("no healthy snapshot"))
+        );
+
+        let degraded_cached = state_json(
+            &r,
+            "com.google.ios.youtube",
+            serde_json::json!({ "degraded_round": true, "retained_previous_snapshot": true }),
+        );
+        assert!(
+            degraded_cached["warning"]
+                .as_str()
+                .is_some_and(|w| w.contains("reused cached healthy snapshot"))
+        );
     }
 }
