@@ -60,6 +60,22 @@ test("an explicit override still wins over the bundle", (t) => {
   assert.equal(path.basename(launch(t, ["bin"], true)), path.basename(process.execPath));
 });
 
+test("launches a bare PHONE_CLI_BIN filename relative to cwd", (t) => {
+  const root = makeTempDir(t, "phone-relative-override-");
+  const name = `local-override-${path.basename(root)}${process.platform === "win32" ? ".exe" : ""}`;
+  const binary = path.join(root, name);
+  fs.copyFileSync(process.execPath, binary);
+  const wrapper = path.resolve(__dirname, "..", "bin", "phone.js");
+  const result = spawnSync(process.execPath, [wrapper, "-p", "process.execPath"], {
+    cwd: root,
+    env: { ...process.env, PHONE_CLI_BIN: name },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.realpathSync(result.stdout.trim()), fs.realpathSync(binary));
+});
+
 test("an installed package uses its cache, not an unrelated ancestor build", (t) => {
   const cache = "../../empty-cache";
   const ancestor = "../../crates/target/release";
