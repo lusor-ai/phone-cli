@@ -395,6 +395,9 @@ pub struct TypeSpec {
     pub clear: bool,
     /// Whether to press Enter after typing.
     pub submit: bool,
+    /// Whether to read the screen after typing and fail with `type_unverified` when the target
+    /// field does not show the text (`--verify`).
+    pub verify: bool,
 }
 
 /// Parsed `phone swipe` specification.
@@ -1867,7 +1870,7 @@ pub fn usage_for(verb: Option<&str>) -> &'static str {
         Some("snapshot" | "tree") => "Usage: phone snapshot [--interactive|-i] [--diff] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
         Some("read") => "Usage: phone read [--interactive|-i] [--read tree|hybrid] [--som] [--som-out <path>] [--screenshot [path]] [--base64] [--format <compact|markdown|json>] [--device <id-or-name>] [--platform <ios|android|macos>] [--cloud] [--json]\n",
         Some("tap" | "long-tap" | "longtap") => "Usage: phone tap <ref> [--seq <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone tap <x> <y> [--long] [--ms <50..10000>] [--humanize]\n       phone tap --text|--desc|--res <val> [--index <n>] [--long] [--ms <50..10000>] [--humanize]\n       phone long-tap <ref|x y|--text|--desc|--res> [--ms <50..10000>]\n",
-        Some("type") => "Usage: phone type [<text>] [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit] [--humanize]\n       Omit <text> or pass \"\" with --clear to clear the field and type nothing.\n",
+        Some("type") => "Usage: phone type [<text>] [--ref <eN> [--seq <n>] | --text|--desc|--res <val> [--index <n>]] [--clear] [--submit] [--verify] [--humanize]\n       Omit <text> or pass \"\" with --clear to clear the field and type nothing.\n       --verify reads the screen after typing and fails with type_unverified, before any\n       --submit, when the target field does not show the text.\n",
         Some("swipe") => "Usage: phone swipe <up|down|left|right> [--ms <n>] [--humanize]\n       phone swipe <x1> <y1> <x2> <y2> [--ms <n>] [--humanize]\n",
         Some("swipe-catch" | "swipe_catch") => "Usage: phone swipe-catch <up|down|left|right> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>] [--humanize]\n       phone swipe-catch <x1> <y1> <x2> <y2> [--ms <1..5000>] [--catch-after-ms <0..300>] [--catch-hold-ms <100..300>] [--catch-back-px <0..5000>] [--humanize]\n",
         Some("scroll") => "Usage: phone scroll <up|down|left|right> [--amount <0.05..0.95>] [--humanize]\n",
@@ -3219,6 +3222,7 @@ fn parse_type(args: &[String]) -> Result<TypeSpec, CliError> {
     let mut index: Option<usize> = None;
     let mut clear = false;
     let mut submit = false;
+    let mut verify = false;
     let mut positionals: Vec<String> = Vec::new();
     let mut idx = 0usize;
 
@@ -3233,6 +3237,9 @@ fn parse_type(args: &[String]) -> Result<TypeSpec, CliError> {
             idx += 1;
         } else if arg == "--submit" {
             submit = true;
+            idx += 1;
+        } else if arg == "--verify" {
+            verify = true;
             idx += 1;
         } else if arg == "--ref" || arg.starts_with("--ref=") {
             let val = take_opt_value(args, &mut idx, "--ref")?;
@@ -3288,6 +3295,12 @@ fn parse_type(args: &[String]) -> Result<TypeSpec, CliError> {
             "type text must not be empty",
         ));
     }
+    if text.is_empty() && verify {
+        return Err(CliError::bad_request(
+            "bad_request",
+            "--verify needs text to check, so it cannot be used to clear a field",
+        ));
+    }
 
     let sel_count = usize::from(sel_text.is_some())
         + usize::from(sel_desc.is_some())
@@ -3341,6 +3354,7 @@ fn parse_type(args: &[String]) -> Result<TypeSpec, CliError> {
         target,
         clear,
         submit,
+        verify,
     })
 }
 

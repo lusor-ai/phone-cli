@@ -214,8 +214,15 @@ Options:
 - `--text <val>`, `--desc <val>`, or `--res <val>` and optional `--index <n>`: Focus and fill a live 0-based selector.
 - `--clear`: Clear the field before typing. Omit `<text>` or pass `""` to clear the field and type nothing.
 - `--submit`: Send Enter after typing.
+- `--verify`: Read the screen once after typing and check that the target field shows the text. Off by default because it adds a screen read. If the check fails, `phone type` exits with code `type_unverified`, skips `--submit`, and prints the fresh snapshot, which names the field that got the text when one did. The keys were still sent, so check the fields before typing again. Password fields that show only mask characters pass without a text check. Not available with `--cloud` or for clear-only calls.
 
 Pass at most one target (`--ref`, `--text`, `--desc`, or `--res`). `--seq` requires `--ref`, and `--index` requires `--text`, `--desc`, or `--res`.
+
+`--verify` finds the target field in the fresh snapshot by its resource ID, then its description, then the tap point. It never assumes the focused field is the target, because a dropped tap leaves the text in the previously focused field. Without a target, it checks the focused field. A field passes when its text contains what you typed, ignoring extra whitespace; for numbers, digits alone are compared so formatting like `(555) 123-4567` still passes. Text left over from a failed `--clear` is not detected.
+
+```bash
+phone type "6" --text "1" --clear --verify
+```
 
 ### `phone swipe`
 
@@ -535,7 +542,7 @@ phone skill install --dir ./custom-skills
 
 ### `phone mcp`
 
-Starts the stdio or loopback Streamable HTTP JSON-RPC 2.0 MCP server, or prints zero-network client configuration snippets. Exposes 16 tools returned by `tools/list` and accepts 17 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`): `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_read`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, `phone_browser` (plus `phone_cdp`), and inline-only `phone_map_show`, `phone_map_route`, and `phone_map_validate`. Action tools (`phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`) also accept optional boolean `humanize` (default `false`).
+Starts the stdio or loopback Streamable HTTP JSON-RPC 2.0 MCP server, or prints zero-network client configuration snippets. Exposes 16 tools returned by `tools/list` and accepts 17 tool names (including the backward-compatible `phone_cdp` alias for `phone_browser`): `phone_devices`, `phone_doctor`, `phone_snapshot`, `phone_read`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`, `phone_press`, `phone_open`, `phone_screenshot`, `phone_browser` (plus `phone_cdp`), and inline-only `phone_map_show`, `phone_map_route`, and `phone_map_validate`. Action tools (`phone_tap`, `phone_type`, `phone_swipe`, `phone_swipe_catch`, `phone_scroll`) also accept optional boolean `humanize` (default `false`). `phone_type` also accepts optional boolean `verify` (default `false`), which works like `phone type --verify`.
 
 Modes:
 

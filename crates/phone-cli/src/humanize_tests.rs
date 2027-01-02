@@ -624,6 +624,7 @@ fn local_adb_backend_routes_humanize_and_swipe_catch_over_helper_dex_with_constr
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
         true,
     )
@@ -726,6 +727,7 @@ fn non_regression_when_humanize_is_false_and_host_swipe_catch_fallback() {
             target: None,
             clear: true,
             submit: false,
+            verify: false,
         },
     )
     .expect("plain type");
@@ -887,6 +889,7 @@ fn local_adb_backend_chunks_humanized_type_over_750_chars_without_failing() {
             target: None,
             clear: true,
             submit: false,
+            verify: false,
         },
         true,
     )

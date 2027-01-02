@@ -993,6 +993,8 @@ enum DaemonOpWire {
         target: Option<DaemonTargetWire>,
         clear: bool,
         submit: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        verify: bool,
     },
     SwipeCoords {
         start: Point,
@@ -3311,6 +3313,7 @@ fn execute_op_on_warm_session(
             target,
             clear,
             submit,
+            verify,
         } => {
             let screen = active_screen_size(&session.engine);
             let spec = TypeSpec {
@@ -3318,6 +3321,7 @@ fn execute_op_on_warm_session(
                 target: target.map(Into::into),
                 clear,
                 submit,
+                verify,
             };
             let out = crate::backend::execute_engine_type_with_humanize(
                 &mut session.engine,
@@ -4232,6 +4236,7 @@ fn command_to_daemon_op(command: &CliCommand) -> Option<DaemonOpWire> {
             target: spec.target.as_ref().map(DaemonTargetWire::from),
             clear: spec.clear,
             submit: spec.submit,
+            verify: spec.verify,
         }),
         CliCommand::Swipe(SwipeSpec::Coords {
             start,

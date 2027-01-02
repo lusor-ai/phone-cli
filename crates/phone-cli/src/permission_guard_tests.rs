@@ -90,6 +90,7 @@ fn bare_type_spec(text: &str, clear: bool, submit: bool) -> TypeSpec {
         target: None,
         clear,
         submit,
+        verify: false,
     }
 }
 
@@ -99,6 +100,7 @@ fn targeted_type_spec(target: Target, text: &str) -> TypeSpec {
         target: Some(target),
         clear: false,
         submit: false,
+        verify: false,
     }
 }
 
@@ -674,6 +676,7 @@ fn stub_adb_type_clear_only_with_ref_sends_no_text() {
             }),
             clear: true,
             submit: false,
+            verify: false,
         },
     )
     .expect("type --clear --ref e0");

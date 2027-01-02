@@ -119,12 +119,14 @@ phone tap --desc "Search" --index 0
 phone tap --res "com.example:id/submit"
 
 # Type text into the focused field or a targeted element
-# phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val>] [--clear] [--submit]
+# phone type <text> [--ref <eN> [--seq <n>] | --text|--desc|--res <val>] [--clear] [--submit] [--verify]
 phone type "hello world"
 phone type "search query" --ref e7 --seq 12 --clear --submit
 phone type "alice@example.com" --text "Email" --clear
 phone type "hello" --desc "Message input"
 phone type "12345" --res "com.example:id/code"
+# --verify re-reads the screen and fails with type_unverified if the target field lacks the text
+phone type "natgeo" --ref e7 --clear --verify --submit
 
 # Swipe by coordinates or direction (<up|down|left|right> [--ms <n>] [--humanize])
 phone swipe 200 700 200 200 --ms 300

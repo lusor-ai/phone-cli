@@ -22,9 +22,9 @@ use lusor_drivers::humanize::{
     SwipeWaypoint, MAX_DEX_HUMANIZED_TYPE_CHARS, SWIPE_CATCH_MAX_DURATION_MS,
 };
 use lusor_drivers::interact::{
-    is_android_ime_element, is_chrome_or_ime_only_screen, run_guarded_host_swipe_catch,
-    FillDispatch, Frame, InteractBackend, InteractElement, InteractEngine, InteractError, Point,
-    RawScreen, SnapshotScreen, Target,
+    check_fill, is_android_ime_element, is_chrome_or_ime_only_screen, run_guarded_host_swipe_catch,
+    FillCheck, FillCheckTarget, FillDispatch, Frame, InteractBackend, InteractElement,
+    InteractEngine, InteractError, Point, RawScreen, SnapshotScreen, Target,
 };
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
 use lusor_drivers::wda::{format_rect, WdaStatus};
@@ -6192,6 +6192,7 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     let mut target_label: Option<String> = None;
     let mut target_point: Option<Point> = None;
     let mut warning: Option<&'static str> = None;
+    let mut verified: Option<TypeVerification> = None;
 
     if let Some(target) = &spec.target {
         let dispatch = if humanize {
@@ -6201,7 +6202,20 @@ fn execute_engine_type_with_point<B: InteractBackend>(
         }
         .map_err(map_interact_error)?;
         let resolved = match dispatch {
-            FillDispatch::SetValue { resolved, .. } | FillDispatch::TapAndType { resolved } => {
+            FillDispatch::SetValue { resolved, .. } => {
+                if spec.verify {
+                    verified = Some(TypeVerification::SkippedPickerWheel);
+                }
+                resolved
+            }
+            FillDispatch::TapAndType { resolved } => {
+                if spec.verify {
+                    let check_target = FillCheckTarget::Tapped {
+                        element: resolved.element.as_ref(),
+                        point: resolved.point,
+                    };
+                    verified = Some(verify_typed_text(engine, check_target, &spec.text)?);
+                }
                 resolved
             }
         };
@@ -6216,6 +6230,13 @@ fn execute_engine_type_with_point<B: InteractBackend>(
             engine.type_text(&spec.text, spec.clear)
         }
         .map_err(map_interact_error)?;
+        if spec.verify {
+            verified = Some(verify_typed_text(
+                engine,
+                FillCheckTarget::Focused,
+                &spec.text,
+            )?);
+        }
     }
 
     if spec.submit {
@@ -6231,6 +6252,9 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     } else {
         "ok: typed text".to_string()
     };
+    if let Some(verification) = &verified {
+        text.push_str(verification.text_suffix());
+    }
     if let Some(warn) = warning {
         let _ = write!(text, "\nwarning: {warn}");
     }
@@ -6248,8 +6272,131 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     if let Some(warn) = warning {
         payload["warning"] = json!(warn);
     }
+    if let Some(verification) = &verified {
+        payload["verify"] = verification.to_json();
+    }
 
     Ok((CommandOutput::ok(text, payload), target_point))
+}
+
+/// Screen reads `phone type --verify` makes before reporting that the text is missing.
+const TYPE_VERIFY_READS: u32 = 3;
+/// Pause between `phone type --verify` reads, so a field that updates a frame late still passes.
+const TYPE_VERIFY_RETRY_MS: u64 = 150;
+
+/// Result of a passing `phone type --verify` check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TypeVerification {
+    /// The target field shows the typed text.
+    Landed { field: Option<String>, seq: u64 },
+    /// The target field shows only mask characters, so its text could not be read back.
+    Masked { field: Option<String>, seq: u64 },
+    /// The text was set on an iOS picker wheel, which has no text field to read back.
+    SkippedPickerWheel,
+}
+
+impl TypeVerification {
+    const fn text_suffix(&self) -> &'static str {
+        match self {
+            Self::Landed { .. } => " (verified)",
+            Self::Masked { .. } => " (not verified: the field shows only mask characters)",
+            Self::SkippedPickerWheel => " (not verified: picker wheels are not checked)",
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Landed { field, seq } => {
+                json!({ "status": "landed", "field": field, "seq": seq })
+            }
+            Self::Masked { field, seq } => {
+                json!({ "status": "masked", "field": field, "seq": seq })
+            }
+            Self::SkippedPickerWheel => json!({ "status": "skipped", "reason": "picker_wheel" }),
+        }
+    }
+}
+
+/// Reads the screen after typing and checks that `text` shows up in the field it was meant for.
+///
+/// Reads up to [`TYPE_VERIFY_READS`] times, [`TYPE_VERIFY_RETRY_MS`] apart, until the check
+/// passes. The last read stays the active snapshot, so its refs are valid for the next command.
+///
+/// # Errors
+///
+/// Returns `type_unverified` with the fresh snapshot when the text is missing from the target
+/// field, or a driver error when the screen cannot be read.
+fn verify_typed_text<B: InteractBackend>(
+    engine: &mut InteractEngine<B>,
+    target: FillCheckTarget<'_>,
+    text: &str,
+) -> Result<TypeVerification, CliError> {
+    let mut reads = 0;
+    loop {
+        reads += 1;
+        let screen = engine.state_ref().map_err(map_interact_error)?;
+        let seq = screen.seq;
+        let check = check_fill(target, text, &screen.elements);
+        match check {
+            FillCheck::Landed { field } => return Ok(TypeVerification::Landed { field, seq }),
+            FillCheck::Masked { field } => return Ok(TypeVerification::Masked { field, seq }),
+            failed if reads >= TYPE_VERIFY_READS => {
+                let screen = engine.active_snapshot().cloned();
+                return Err(type_unverified_error(&failed, text, seq, screen));
+            }
+            _ => engine.wait(TYPE_VERIFY_RETRY_MS),
+        }
+    }
+}
+
+fn type_unverified_error(
+    check: &FillCheck,
+    text: &str,
+    seq: u64,
+    screen: Option<SnapshotScreen>,
+) -> CliError {
+    let quote = |value: &str| {
+        const MAX_CHARS: usize = 48;
+        if value.chars().count() <= MAX_CHARS {
+            format!("\"{value}\"")
+        } else {
+            let head: String = value.chars().take(MAX_CHARS - 3).collect();
+            format!("\"{head}...\"")
+        }
+    };
+    let name = |field: &Option<String>| field.clone().unwrap_or_else(|| "field".to_string());
+    let typed = quote(text);
+    let mut message = match check {
+        FillCheck::Missing {
+            field, field_text, ..
+        } => {
+            let shows = field_text
+                .as_deref()
+                .map_or_else(|| "no text".to_string(), quote);
+            format!(
+                "keys were sent, but the target field {} shows {shows}, not {typed}",
+                name(field)
+            )
+        }
+        _ => format!(
+            "keys were sent, but no text field matching the target was found afterwards, so {typed} could not be confirmed"
+        ),
+    };
+    let elsewhere = match check {
+        FillCheck::Missing { elsewhere, .. } | FillCheck::TargetNotFound { elsewhere } => {
+            elsewhere.as_ref()
+        }
+        FillCheck::Landed { .. } | FillCheck::Masked { .. } => None,
+    };
+    if let Some(other) = elsewhere {
+        let _ = write!(message, "; {other} shows the typed text");
+    }
+    let _ = write!(message, " (refs from seq {seq})");
+    let mut err = CliError::runtime("type_unverified", message).with_hint(
+        "check the fields in this snapshot before typing again; --submit was skipped, and typing again without --clear appends",
+    );
+    err.screen = screen.map(Box::new);
+    err
 }
 
 /// Runs `swipe` on an [`InteractEngine`].
@@ -7285,6 +7432,7 @@ mod tests {
             text: "hello\tworld".to_string(),
             clear: true,
             submit: false,
+            verify: false,
         };
         let err = execute_engine_type_with_humanize(&mut engine, &spec, false)
             .expect_err("tab must be rejected before tapping target");
@@ -7320,6 +7468,7 @@ mod tests {
             text: "hello\tworld".to_string(),
             clear: false,
             submit: false,
+            verify: false,
         };
         execute_engine_type_with_humanize(&mut engine, &spec, false)
             .expect("Apple platforms must preserve tab acceptance");

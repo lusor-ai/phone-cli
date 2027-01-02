@@ -1029,6 +1029,191 @@ pub struct HumanizedTapDispatch {
     pub hold_applied: bool,
 }
 
+/// The field that typed text was meant for, as passed to [`check_fill`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FillCheckTarget<'a> {
+    /// Text was typed into whichever field had focus, without a tap.
+    Focused,
+    /// A targeted fill resolved `element` (when it came from a ref or selector) and tapped `point`.
+    Tapped {
+        /// Element the fill resolved, from the snapshot it was resolved against.
+        element: Option<&'a InteractElement>,
+        /// Point the fill tapped to focus the field.
+        point: Point,
+    },
+}
+
+/// Where typed text ended up, as found by [`check_fill`] in a snapshot read after typing.
+///
+/// Field refs belong to that later snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FillCheck {
+    /// The target field shows the typed text.
+    Landed {
+        /// Ref of the target field.
+        field: Option<String>,
+    },
+    /// The target field shows only mask characters, as password fields do, so its text cannot
+    /// be read back.
+    Masked {
+        /// Ref of the target field.
+        field: Option<String>,
+    },
+    /// The target field does not show the typed text.
+    Missing {
+        /// Ref of the target field.
+        field: Option<String>,
+        /// Text the target field shows instead, when it shows any.
+        field_text: Option<String>,
+        /// Ref of another text field that shows the typed text, when one does.
+        elsewhere: Option<String>,
+    },
+    /// No text field matched the target.
+    TargetNotFound {
+        /// Ref of a text field that shows the typed text, when one does.
+        elsewhere: Option<String>,
+    },
+}
+
+impl FillCheck {
+    /// Returns `true` when the check found no problem: the text landed, or the field is masked.
+    #[must_use]
+    pub const fn is_ok(&self) -> bool {
+        matches!(self, Self::Landed { .. } | Self::Masked { .. })
+    }
+}
+
+/// Checks whether `text` shows up in the field it was typed for, using `after`, the elements of
+/// a snapshot read after typing.
+///
+/// For [`FillCheckTarget::Tapped`], the target field is the only text field in `after` with the
+/// resolved element's resource ID, else the only one with its content description, else the
+/// smallest text field containing the tap point. The check never falls back to the focused
+/// field here: when a tap is dropped, focus and the typed text stay in the previously focused
+/// field, and that field must not count as the target. For [`FillCheckTarget::Focused`], the
+/// target field is the focused text field.
+///
+/// A field shows the text when its text or value contains it after whitespace runs collapse and
+/// invisible format characters are dropped. Letter case must match. When `text` is a number
+/// such as a phone number, comparing only digits also counts, so display formatting like
+/// `(555) 123-4567` still matches `5551234567`. Containment is checked rather than equality, so
+/// prefixes like a currency sign still match, and text left over from a failed clear is not
+/// detected.
+#[must_use]
+pub fn check_fill(target: FillCheckTarget<'_>, text: &str, after: &[InteractElement]) -> FillCheck {
+    let fields: Vec<&InteractElement> = after
+        .iter()
+        .filter(|el| is_editable_class(&el.class))
+        .collect();
+    let field = match target {
+        FillCheckTarget::Focused => fields.iter().copied().find(|el| el.focused == Some(true)),
+        FillCheckTarget::Tapped { element, point } => find_tapped_field(element, point, &fields),
+    };
+    let elsewhere = |skip: Option<&InteractElement>| -> Option<String> {
+        let showing = fields
+            .iter()
+            .copied()
+            .filter(|el| !skip.is_some_and(|s| std::ptr::eq(s, *el)))
+            .filter(|el| field_shows_text(el, text));
+        let focused = showing.clone().find(|el| el.focused == Some(true));
+        focused.or_else(|| showing.clone().next())?.r#ref.clone()
+    };
+    let Some(field) = field else {
+        return FillCheck::TargetNotFound {
+            elsewhere: elsewhere(None),
+        };
+    };
+    if field_shows_text(field, text) {
+        return FillCheck::Landed {
+            field: field.r#ref.clone(),
+        };
+    }
+    if field_is_masked(field) {
+        return FillCheck::Masked {
+            field: field.r#ref.clone(),
+        };
+    }
+    FillCheck::Missing {
+        field: field.r#ref.clone(),
+        field_text: field_values(field)
+            .map(trim_js_whitespace)
+            .find(|v| !v.is_empty())
+            .map(str::to_string),
+        elsewhere: elsewhere(Some(field)),
+    }
+}
+
+fn find_tapped_field<'a>(
+    element: Option<&InteractElement>,
+    point: Point,
+    fields: &[&'a InteractElement],
+) -> Option<&'a InteractElement> {
+    let only = |same: &dyn Fn(&InteractElement) -> bool| -> Option<&'a InteractElement> {
+        let mut matches = fields.iter().copied().filter(|el| same(el));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    };
+    let non_empty = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(trim_js_whitespace)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(el) = element {
+        if let Some(id) = non_empty(&el.id) {
+            if let Some(found) = only(&|f| non_empty(&f.id).as_deref() == Some(id.as_str())) {
+                return Some(found);
+            }
+        }
+        if let Some(desc) = non_empty(&el.desc) {
+            if let Some(found) = only(&|f| non_empty(&f.desc).as_deref() == Some(desc.as_str())) {
+                return Some(found);
+            }
+        }
+    }
+    fields
+        .iter()
+        .copied()
+        .filter(|el| frame_has_point(el.frame, point))
+        .min_by_key(|el| i64::from(el.frame[2]) * i64::from(el.frame[3]))
+}
+
+fn frame_has_point(frame: Frame, point: Point) -> bool {
+    let [x, y, w, h] = frame.map(i64::from);
+    let (px, py) = (i64::from(point.x), i64::from(point.y));
+    w > 0 && h > 0 && px >= x && px < x + w && py >= y && py < y + h
+}
+
+fn field_values(el: &InteractElement) -> impl Iterator<Item = &str> + Clone {
+    [el.text.as_deref(), el.value.as_deref()]
+        .into_iter()
+        .flatten()
+}
+
+fn field_shows_text(el: &InteractElement, text: &str) -> bool {
+    let want = collapse_words(text);
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let numeric = want.chars().any(|c| c.is_ascii_digit())
+        && want
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '+' | '-' | '(' | ')' | '.'));
+    field_values(el).any(|value| {
+        let have = collapse_words(value);
+        have.contains(&want) || (numeric && digits(&have).contains(&digits(&want)))
+    })
+}
+
+fn field_is_masked(el: &InteractElement) -> bool {
+    field_values(el).any(|value| {
+        let value = trim_js_whitespace(value);
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|c| matches!(c, '\u{2022}' | '\u{25CF}' | '\u{2219}' | '*'))
+    })
+}
+
 /// Checks whether a host-fallback catch touch at `catch_point` would land on an actionable
 /// control or keyboard overlay in `elements`, returning the guard skip reason when unsafe.
 #[must_use]
@@ -1574,6 +1759,12 @@ fn is_invisible_format_char(ch: char) -> bool {
 }
 
 fn normalize_words(raw: &str) -> String {
+    collapse_words(raw).to_lowercase()
+}
+
+/// Drops invisible format characters, collapses whitespace runs into one space, trims both ends,
+/// and folds Unicode hyphens onto `-`. Keeps letter case, unlike [`normalize_words`].
+fn collapse_words(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut need_space = false;
     for ch in raw.chars() {
@@ -1595,7 +1786,7 @@ fn normalize_words(raw: &str) -> String {
             other => out.push(other),
         }
     }
-    out.to_lowercase()
+    out
 }
 
 /// Folds the two Turkish forms of i onto ASCII `i`.
@@ -3863,6 +4054,189 @@ mod tests {
         assert_eq!(
             input_checks_during_fill(vec![stub], &[false, true], false),
             2
+        );
+    }
+
+    fn check_field(r: &str, text: &str, id: Option<&str>, frame: Frame) -> InteractElement {
+        let mut el = sample_el(text, None, id, "android.widget.EditText", frame);
+        el.r#ref = Some(r.to_string());
+        el
+    }
+
+    fn tapped(element: &InteractElement) -> FillCheckTarget<'_> {
+        let [x, y, w, h] = element.frame;
+        FillCheckTarget::Tapped {
+            element: Some(element),
+            point: Point {
+                x: x + w / 2,
+                y: y + h / 2,
+            },
+        }
+    }
+
+    #[test]
+    fn check_fill_reports_text_typed_into_the_previously_focused_field() {
+        // Google Calendar custom recurrence (phone-cli #149): the tap on the count field is
+        // dropped after a scroll, so "6" lands in the interval field that still has focus.
+        let count_before = check_field("e41", "1", None, [700, 1200, 120, 80]);
+        let mut interval = check_field("e12", "16", None, [700, 280, 120, 80]);
+        interval.focused = Some(true);
+        let count_after = check_field("e30", "1", None, [700, 1200, 120, 80]);
+        let after = vec![interval, count_after];
+
+        assert_eq!(
+            check_fill(tapped(&count_before), "6", &after),
+            FillCheck::Missing {
+                field: Some("e30".to_string()),
+                field_text: Some("1".to_string()),
+                elsewhere: Some("e12".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn check_fill_never_treats_the_focused_field_as_a_tapped_target() {
+        let target = check_field("e5", "", None, [40, 1500, 1000, 100]);
+        let mut other = check_field("e2", "hello", None, [40, 300, 1000, 100]);
+        other.focused = Some(true);
+
+        assert_eq!(
+            check_fill(tapped(&target), "hello", &[other]),
+            FillCheck::TargetNotFound {
+                elsewhere: Some("e2".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn check_fill_follows_a_field_that_moved_by_its_resource_id() {
+        // The keyboard pushed the form up, so another field now sits under the tap point.
+        let email_before = check_field("e7", "", Some("app:id/email"), [40, 1700, 1000, 100]);
+        let name = check_field("e3", "", Some("app:id/name"), [40, 1700, 1000, 100]);
+        let email_after = check_field(
+            "e4",
+            "buyer@example.com",
+            Some("app:id/email"),
+            [40, 900, 1000, 100],
+        );
+
+        assert_eq!(
+            check_fill(
+                tapped(&email_before),
+                "buyer@example.com",
+                &[name, email_after]
+            ),
+            FillCheck::Landed {
+                field: Some("e4".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn check_fill_uses_the_tap_point_when_fields_share_a_resource_id() {
+        let row_before = check_field("e9", "", Some("app:id/qty"), [40, 600, 300, 80]);
+        let first = check_field("e1", "", Some("app:id/qty"), [40, 400, 300, 80]);
+        let second = check_field("e2", "12", Some("app:id/qty"), [40, 600, 300, 80]);
+
+        assert_eq!(
+            check_fill(tapped(&row_before), "12", &[first, second]),
+            FillCheck::Landed {
+                field: Some("e2".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn check_fill_catches_changed_words_but_ignores_extra_whitespace() {
+        // Instagram search (phone-cli #133): "natgeo" came back as "nat Geo".
+        let field = check_field("e3", "nat Geo", None, [0, 100, 1080, 120]);
+        assert_eq!(
+            check_fill(tapped(&field), "natgeo", std::slice::from_ref(&field)),
+            FillCheck::Missing {
+                field: Some("e3".to_string()),
+                field_text: Some("nat Geo".to_string()),
+                elsewhere: None,
+            }
+        );
+
+        let cased = check_field("e3", "Natgeo", None, [0, 100, 1080, 120]);
+        assert!(!check_fill(tapped(&cased), "natgeo", std::slice::from_ref(&cased)).is_ok());
+
+        let spaced = check_field("e3", "hello\u{00A0} world", None, [0, 100, 1080, 120]);
+        assert!(check_fill(
+            tapped(&spaced),
+            "hello world",
+            std::slice::from_ref(&spaced)
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn check_fill_compares_digits_of_formatted_numbers() {
+        let phone = check_field("e1", "(555) 123-4567", None, [0, 100, 1080, 120]);
+        assert!(check_fill(tapped(&phone), "5551234567", std::slice::from_ref(&phone)).is_ok());
+
+        let price = check_field("e1", "\u{20B9}299.00", None, [0, 100, 1080, 120]);
+        assert!(check_fill(tapped(&price), "299", std::slice::from_ref(&price)).is_ok());
+
+        let wrong = check_field("e1", "(555) 123-4560", None, [0, 100, 1080, 120]);
+        assert!(!check_fill(tapped(&wrong), "5551234567", std::slice::from_ref(&wrong)).is_ok());
+    }
+
+    #[test]
+    fn check_fill_reads_ios_values_and_accepts_masked_fields() {
+        let mut ios = sample_el(
+            "",
+            None,
+            None,
+            "XCUIElementTypeTextField",
+            [0, 100, 390, 44],
+        );
+        ios.r#ref = Some("e2".to_string());
+        ios.value = Some("alice".to_string());
+        assert_eq!(
+            check_fill(tapped(&ios), "alice", std::slice::from_ref(&ios)),
+            FillCheck::Landed {
+                field: Some("e2".to_string()),
+            }
+        );
+
+        let password = check_field(
+            "e6",
+            "\u{2022}\u{2022}\u{2022}\u{2022}",
+            None,
+            [0, 100, 1080, 120],
+        );
+        assert_eq!(
+            check_fill(
+                tapped(&password),
+                "hunter2",
+                std::slice::from_ref(&password)
+            ),
+            FillCheck::Masked {
+                field: Some("e6".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn check_fill_without_a_target_checks_the_focused_field() {
+        let mut focused = check_field("e4", "hello", None, [0, 100, 1080, 120]);
+        focused.focused = Some(true);
+        let other = check_field("e5", "", None, [0, 300, 1080, 120]);
+        assert_eq!(
+            check_fill(FillCheckTarget::Focused, "hello", &[other.clone(), focused]),
+            FillCheck::Landed {
+                field: Some("e4".to_string()),
+            }
+        );
+
+        let filled = check_field("e5", "hello", None, [0, 300, 1080, 120]);
+        assert_eq!(
+            check_fill(FillCheckTarget::Focused, "hello", &[filled]),
+            FillCheck::TargetNotFound {
+                elsewhere: Some("e5".to_string()),
+            }
         );
     }
 

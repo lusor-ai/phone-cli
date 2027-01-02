@@ -299,6 +299,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             }),
             clear: true,
             submit: true,
+            verify: false,
         })
     );
     // Text starting with "-" is rejected as an option unless it follows `--`,
@@ -318,6 +319,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             }),
             clear: false,
             submit: false,
+            verify: false,
         })
     );
     assert_eq!(
@@ -329,6 +331,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             target: None,
             clear: true,
             submit: false,
+            verify: false,
         })
     );
     assert_eq!(
@@ -340,6 +343,7 @@ fn parses_all_thirteen_verbs_and_aliases() {
             target: None,
             clear: true,
             submit: false,
+            verify: false,
         })
     );
     assert_eq!(
@@ -354,8 +358,25 @@ fn parses_all_thirteen_verbs_and_aliases() {
             }),
             clear: true,
             submit: false,
+            verify: false,
         })
     );
+    assert_eq!(
+        parse_args(&s(&["type", "6", "--text", "1", "--clear", "--verify"]))
+            .expect("type --verify")
+            .command,
+        Command::Type(TypeSpec {
+            text: "6".to_string(),
+            target: Some(Target::Selector(Selector::text("1"))),
+            clear: true,
+            submit: false,
+            verify: true,
+        })
+    );
+    let clear_verify =
+        parse_args(&s(&["type", "--clear", "--verify"])).expect_err("clear-only --verify");
+    assert_eq!(clear_verify.code, "bad_request");
+    assert!(clear_verify.message.contains("--verify"));
     let empty_type = parse_args(&s(&["type", ""])).expect_err("empty type without --clear");
     assert_eq!(empty_type.code, "bad_request");
     assert!(
@@ -543,6 +564,7 @@ fn generational_ref_tap_and_stale_ref_recovery_flow() {
             }),
             clear: true,
             submit: true,
+            verify: false,
         },
     )
     .expect("type e2");
@@ -566,6 +588,7 @@ fn type_clear_only_sends_empty_text_with_clear_on_android_and_ios() {
                 target: None,
                 clear: true,
                 submit: false,
+                verify: false,
             },
         )
         .expect("clear-only type");
@@ -579,6 +602,7 @@ fn type_clear_only_sends_empty_text_with_clear_on_android_and_ios() {
                 target: None,
                 clear: false,
                 submit: false,
+                verify: false,
             },
         )
         .expect_err("empty type without --clear");
@@ -599,6 +623,7 @@ fn untargeted_type_warns_when_cached_snapshot_has_no_focused_element() {
             target: None,
             clear: true,
             submit: true,
+            verify: false,
         },
     )
     .expect("untargeted type should succeed");
@@ -640,12 +665,237 @@ fn untargeted_type_warns_when_cached_snapshot_has_no_focused_element() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("follow-up untargeted type");
     assert_eq!(engine.backend().reads, 1);
     assert_eq!(follow_up.text, "ok: typed text");
     assert!(follow_up.json.get("warning").is_none());
+}
+
+/// A phone whose typed text goes into `elements[typed_into]`, like Android after a dropped tap.
+struct TypeIntoMock {
+    elements: Vec<InteractElement>,
+    typed_into: usize,
+    reads: usize,
+    taps: Vec<Point>,
+    keys: Vec<String>,
+}
+
+impl TypeIntoMock {
+    /// The Google Calendar custom recurrence screen from phone-cli #149: the interval field
+    /// (index 0) is focused, and the count field (index 1) is the one an agent targets.
+    fn calendar_recurrence(typed_into: usize) -> Self {
+        let field = |text: &str, frame: Frame, focused: bool| InteractElement {
+            r#ref: None,
+            frame,
+            text: Some(text.to_string()),
+            desc: None,
+            id: None,
+            class: "android.widget.EditText".to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: focused.then_some(true),
+            clickable: true,
+        };
+        Self {
+            elements: vec![
+                field("2", [700, 280, 120, 80], true),
+                field("1", [700, 1200, 120, 80], false),
+            ],
+            typed_into,
+            reads: 0,
+            taps: Vec::new(),
+            keys: Vec::new(),
+        }
+    }
+}
+
+impl InteractBackend for TypeIntoMock {
+    fn platform(&self) -> Platform {
+        Platform::Android
+    }
+
+    fn read_screen(&mut self) -> Result<RawScreen, String> {
+        self.reads += 1;
+        Ok(RawScreen {
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.google.android.calendar".to_string()),
+            elements: self.elements.clone(),
+            formatted: None,
+        })
+    }
+
+    fn tap(&mut self, point: Point) -> Result<(), String> {
+        self.taps.push(point);
+        Ok(())
+    }
+
+    fn type_text(&mut self, text: &str, clear: bool) -> Result<(), String> {
+        let field = &mut self.elements[self.typed_into];
+        let old = if clear {
+            String::new()
+        } else {
+            field.text.clone().unwrap_or_default()
+        };
+        field.text = Some(format!("{old}{text}"));
+        Ok(())
+    }
+
+    fn set_value(&mut self, _frame: Frame, _value: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn swipe(&mut self, _start: Point, _end: Point, _duration_ms: u32) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn key(&mut self, key: Option<&str>, _key_code: Option<u32>) -> Result<(), String> {
+        self.keys.push(key.unwrap_or("").to_string());
+        Ok(())
+    }
+
+    fn back(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn home(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn recent(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn open_app(&mut self, _app: &str, _activity: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn verified_type_spec(submit: bool) -> TypeSpec {
+    TypeSpec {
+        text: "6".to_string(),
+        target: Some(Target::Selector(Selector::text("1"))),
+        clear: true,
+        submit,
+        verify: true,
+    }
+}
+
+#[test]
+fn type_verify_fails_when_the_text_lands_in_another_field() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(0));
+
+    let err = execute_engine_type(&mut engine, &verified_type_spec(true))
+        .expect_err("text went into the interval field, not the count field");
+
+    assert_eq!(err.code, "type_unverified");
+    assert_eq!(err.exit_code, 1);
+    assert!(
+        err.message.contains(r#"shows "1", not "6""#),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains("e0 shows the typed text"),
+        "{}",
+        err.message
+    );
+    let screen = err.screen.as_ref().expect("fresh snapshot carried");
+    assert_eq!(screen.elements[0].text.as_deref(), Some("6"));
+    assert!(
+        engine.backend().keys.is_empty(),
+        "--submit must be skipped when verification fails"
+    );
+    // One read to resolve the selector, then every verification read.
+    assert_eq!(engine.backend().reads, 4);
+    assert_eq!(
+        engine.active_snapshot().map(|s| s.seq),
+        Some(screen.seq),
+        "the reported snapshot stays active so its refs work next"
+    );
+}
+
+#[test]
+fn type_verify_passes_with_one_read_when_the_text_lands() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(1));
+
+    let out = execute_engine_type(&mut engine, &verified_type_spec(true)).expect("verified type");
+
+    assert_eq!(out.text, "ok: typed into e1 (verified)");
+    assert_eq!(out.json["verify"]["status"], "landed");
+    assert_eq!(out.json["verify"]["field"], "e1");
+    assert_eq!(
+        engine.backend().reads,
+        2,
+        "one read to resolve, one to verify"
+    );
+    assert_eq!(engine.backend().keys, vec!["Enter".to_string()]);
+}
+
+#[test]
+fn type_without_verify_keeps_the_old_output_and_reads() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(0));
+    let spec = TypeSpec {
+        verify: false,
+        ..verified_type_spec(false)
+    };
+
+    let out = execute_engine_type(&mut engine, &spec).expect("unverified type");
+
+    assert_eq!(out.text, "ok: typed into e1");
+    assert!(out.json.get("verify").is_none());
+    assert_eq!(engine.backend().reads, 1);
+}
+
+#[test]
+fn untargeted_type_verify_checks_the_focused_field() {
+    let mut engine = InteractEngine::new(TypeIntoMock::calendar_recurrence(0));
+    let spec = TypeSpec {
+        target: None,
+        ..verified_type_spec(false)
+    };
+
+    let out = execute_engine_type(&mut engine, &spec).expect("focused field got the text");
+
+    assert_eq!(out.json["verify"]["status"], "landed");
+    assert_eq!(out.json["verify"]["field"], "e0");
+}
+
+#[test]
+fn type_verify_is_opt_in_over_mcp_and_rejected_for_cloud() {
+    let defaults = GlobalOptions::default();
+    let (_, cmd) = parse_mcp_tool_call(
+        "phone_type",
+        &json!({ "text": "6", "targetText": "1", "clear": true, "verify": true }),
+        &defaults,
+    )
+    .expect("phone_type with verify");
+    assert_eq!(cmd, Command::Type(verified_type_spec(false)));
+
+    let (_, plain) = parse_mcp_tool_call("phone_type", &json!({ "text": "hi" }), &defaults)
+        .expect("phone_type without verify");
+    assert!(matches!(
+        plain,
+        Command::Type(TypeSpec { verify: false, .. })
+    ));
+
+    let type_tool = mcp_tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "phone_type")
+        .expect("phone_type tool");
+    assert_eq!(
+        type_tool["inputSchema"]["properties"]["verify"]["type"],
+        "boolean"
+    );
+
+    let err = crate::cloud::run_cloud_type(&defaults, &verified_type_spec(false))
+        .expect_err("cloud has no verify");
+    assert_eq!(err.code, "unsupported");
 }
 
 #[test]
@@ -663,6 +913,7 @@ fn untargeted_type_does_not_warn_when_cached_snapshot_has_focused_element() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("untargeted type with focused element");
@@ -684,6 +935,7 @@ fn untargeted_type_does_not_warn_without_cached_snapshot_or_empty_snapshot() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("untargeted type without snapshot");
@@ -704,6 +956,7 @@ fn untargeted_type_does_not_warn_without_cached_snapshot_or_empty_snapshot() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("untargeted type with empty snapshot");
@@ -729,6 +982,7 @@ fn targeted_type_ref_does_not_warn_when_snapshot_has_no_focused_element() {
             }),
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("targeted type");
@@ -781,6 +1035,7 @@ fn cold_type_res_not_found_preserves_session_and_follow_up_bare_type_omits_false
             ))),
             clear: false,
             submit: true,
+            verify: false,
         },
     );
     let err2 = res2.as_ref().expect_err("missing --res must fail");
@@ -801,6 +1056,7 @@ fn cold_type_res_not_found_preserves_session_and_follow_up_bare_type_omits_false
             target: None,
             clear: false,
             submit: true,
+            verify: false,
         },
     );
     let out3 = res3.as_ref().expect("bare type should succeed");
@@ -837,6 +1093,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("bare type on chrome-only snapshot");
@@ -854,6 +1111,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("bare type on IME-only snapshot");
@@ -885,6 +1143,7 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("bare type with soft keyboard window present");
@@ -1769,6 +2028,7 @@ fn cloud_request_payload_serialization_and_output_parsing() {
         }),
         clear: true,
         submit: true,
+        verify: false,
     });
     assert_eq!(
         type_fill,
@@ -13933,6 +14193,7 @@ fn vphone_unix_socket_discovery_actions_screenshot_and_springboard_refusal() {
             }),
             clear: true,
             submit: true,
+            verify: false,
         },
     )
     .expect("fill e1");
@@ -13943,6 +14204,7 @@ fn vphone_unix_socket_discovery_actions_screenshot_and_springboard_refusal() {
             target: None,
             clear: false,
             submit: false,
+            verify: false,
         },
     )
     .expect("direct type");

@@ -2185,6 +2185,7 @@ fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
         .to_string();
     let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
     let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+    let verify = args.get("verify").and_then(Value::as_bool).unwrap_or(false);
     let seq = args.get("seq").and_then(Value::as_u64);
     let index = args
         .get("index")
@@ -2223,6 +2224,7 @@ fn parse_mcp_type(args: &Value) -> Result<TypeSpec, CliError> {
         target,
         clear,
         submit,
+        verify,
     })
 }
 
@@ -2612,6 +2614,7 @@ pub fn mcp_tool_definitions_with_options(
                     "index": { "type": "integer" },
                     "clear": { "type": "boolean" },
                     "submit": { "type": "boolean" },
+                    "verify": { "type": "boolean", "description": "Read the screen after typing and fail with type_unverified, before submit, when the target field does not show the text (default false)." },
                     "humanize": { "type": "boolean", "description": "Use natural per-chunk typing cadence (default false)." },
                     "device": { "type": "string" },
                     "platform": { "type": "string", "enum": platform_enum },
