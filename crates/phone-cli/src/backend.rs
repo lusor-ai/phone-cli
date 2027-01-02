@@ -842,6 +842,11 @@ enum AdbTransportMode {
 }
 
 const MAX_DEX_RESTARTS: u8 = 3;
+/// Pause before typing into a field that the helper has just focused with a tap.
+///
+/// `adb shell input text` starts slowly enough for the field to connect first. The resident helper
+/// types at once, and keys sent before the field connects are lost while the command reports `ok`.
+const DEX_NEW_FOCUS_SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
 const ANDROID_SCREEN_OFF_ERROR: &str =
     "screen_off: the Android screen is off, so its UI tree could not be read";
 
@@ -1228,6 +1233,14 @@ impl InteractBackend for LocalAdbBackend {
                 .ok()?
                 .text_input_connected()
                 .ok()?,
+        }
+    }
+
+    fn new_focus_settle(&mut self) -> std::time::Duration {
+        if self.android_dex_warm() {
+            DEX_NEW_FOCUS_SETTLE
+        } else {
+            std::time::Duration::ZERO
         }
     }
 
@@ -5287,6 +5300,10 @@ impl InteractBackend for LocalEngineBackend {
         self.inner.text_input_connected()
     }
 
+    fn new_focus_settle(&mut self) -> std::time::Duration {
+        self.inner.new_focus_settle()
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.check_active_lease()?;
         self.inner.tap(point)
@@ -5647,6 +5664,16 @@ impl InteractBackend for BoxedLocalBackend {
             Self::Vphone(b) => b.text_input_connected(),
             Self::X86sim(b) => b.text_input_connected(),
             Self::MacOs(b) => b.text_input_connected(),
+        }
+    }
+
+    fn new_focus_settle(&mut self) -> std::time::Duration {
+        match self {
+            Self::Android(b) => b.new_focus_settle(),
+            Self::Ios(b) => b.new_focus_settle(),
+            Self::Vphone(b) => b.new_focus_settle(),
+            Self::X86sim(b) => b.new_focus_settle(),
+            Self::MacOs(b) => b.new_focus_settle(),
         }
     }
 

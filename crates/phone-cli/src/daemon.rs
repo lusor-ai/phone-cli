@@ -221,6 +221,10 @@ impl InteractBackend for BoxedWarmBackend {
         self.inner.text_input_connected()
     }
 
+    fn new_focus_settle(&mut self) -> Duration {
+        self.inner.new_focus_settle()
+    }
+
     fn tap(&mut self, point: Point) -> Result<(), String> {
         self.inner.tap(point)
     }
