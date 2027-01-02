@@ -2331,7 +2331,8 @@ fn spoken_duration_len(chars: &[char]) -> Option<(usize, bool)> {
 ///
 /// A spoken duration counts only when it is given to the second, because `arrives in 15 minutes`
 /// is a fact about the screen and not a clock.
-fn text_without_clocks(text: &str) -> Option<String> {
+#[must_use]
+pub fn text_without_clocks(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut clocks = String::with_capacity(text.len());
     let mut spoken = String::with_capacity(text.len());

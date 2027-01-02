@@ -6,9 +6,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::hash::Hash;
 
 use lusor_drivers::interact::{
-    is_continuity_noise_element, same_label_ignoring_clocks, InteractElement, SnapshotScreen,
+    is_continuity_noise_element, same_label_ignoring_clocks, text_without_clocks, InteractElement,
+    SnapshotScreen,
 };
 use lusor_drivers::uiautomator::ScreenSize;
 use lusor_format::{trim_js_whitespace, Platform};
@@ -20,6 +22,8 @@ use crate::output::CommandOutput;
 const FRAME_TOLERANCE_PX: i64 = 2;
 const SCROLL_OFFSET_TOLERANCE_PX: i64 = 4;
 const MIN_SCROLL_MATCHES: usize = 3;
+/// How many nearby labeled elements are asked which way an element moved.
+const NEIGHBORS: usize = 3;
 
 /// One added, removed, changed, or moved element in a snapshot diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +74,7 @@ pub struct SnapshotDiff {
     pub changed_elements: Vec<DiffElement>,
     /// Matched elements that kept their content but moved.
     pub moved: Vec<DiffElement>,
-    /// Old ref to new ref for every matched pair.
+    /// Old ref to new ref for every pair that is known to be the same element.
     pub refs: BTreeMap<String, String>,
     /// Uniform shift when most matches moved together.
     pub scroll: Option<ScrollShift>,
@@ -122,25 +126,25 @@ pub fn diff_snapshots(
     let mut moved = Vec::new();
     let mut offsets: Vec<(i32, i32)> = Vec::new();
 
-    for (pi, ci) in matches {
+    for (pi, ci, same) in matches {
         used_prev[pi] = true;
         used_curr[ci] = true;
         let old = prev_elems[pi];
         let new = curr_elems[ci];
-        if let (Some(old_ref), Some(new_ref)) = (element_ref(old), element_ref(new)) {
-            refs.insert(old_ref, new_ref);
+        if same {
+            if let (Some(old_ref), Some(new_ref)) = (element_ref(old), element_ref(new)) {
+                refs.insert(old_ref, new_ref);
+            }
         }
         let content_changed = element_content_changed(old, new);
         let size_changed = frame_size_changed(old.frame, new.frame);
         let (dx, dy) = frame_offset(old.frame, new.frame);
         let frame_moved = dx.abs() > FRAME_TOLERANCE_PX || dy.abs() > FRAME_TOLERANCE_PX;
-        if frame_moved {
+        if same {
             offsets.push((
                 i32::try_from(dx).unwrap_or(0),
                 i32::try_from(dy).unwrap_or(0),
             ));
-        } else {
-            offsets.push((0, 0));
         }
         if content_changed || size_changed {
             changed_elements.push(DiffElement {
@@ -230,67 +234,163 @@ fn visible_elements(screen: &SnapshotScreen, platform: Option<Platform>) -> Vec<
         .collect()
 }
 
-fn match_elements(prev: &[&InteractElement], curr: &[&InteractElement]) -> Vec<(usize, usize)> {
+/// Pairs old and new elements. The flag says whether a pair is known to be the same element.
+///
+/// Rows of one Android list share their resource IDs, and buttons such as "Delete" share their
+/// label too. So only a unique ID or label identifies an element by itself, and a repeated one is
+/// followed by the way its neighbors moved.
+fn match_elements(
+    prev: &[&InteractElement],
+    curr: &[&InteractElement],
+) -> Vec<(usize, usize, bool)> {
+    let (old_kinds, new_kinds) = number_keys(prev, curr, |el| {
+        (el.class.as_str(), nonempty(el.id.as_deref()))
+    });
+    let (old_labels, new_labels) = number_keys(prev, curr, |el| {
+        let id = nonempty(el.id.as_deref());
+        let labels = [&el.text, &el.desc, &el.value].map(|label| {
+            let label = label.as_deref().unwrap_or("");
+            text_without_clocks(label).map_or((false, label.to_string()), |rest| (true, rest))
+        });
+        (el.class.as_str(), id, labels)
+    });
+    let unique_kinds = unique_matches(&old_kinds, &new_kinds);
+    let unique_labels = unique_matches(&old_labels, &new_labels);
+
+    // Elements that can be told apart on the old screen, with their new place if there is one.
+    let mut landmarks: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut unique_id = vec![None; prev.len()];
+    for (pi, el) in prev.iter().enumerate() {
+        if nonempty(el.id.as_deref()).is_some() {
+            unique_id[pi] = unique_kinds[pi].1;
+        }
+        let (unique, place) = unique_labels[pi];
+        if (unique && labels_present(el)) || unique_id[pi].is_some() {
+            landmarks.push((pi, place.or(unique_id[pi])));
+        }
+    }
+    let offset = |pi: usize, ci: usize| frame_offset(prev[pi].frame, curr[ci].frame);
+    let neighbors = |pi: usize| {
+        // A list stays where it is while its rows move, so containers say nothing about them.
+        let mut near: Vec<_> = landmarks
+            .iter()
+            .filter(|(other, _)| *other != pi && !contains(prev[*other].frame, prev[pi].frame))
+            .collect();
+        near.sort_by_key(|(other, _)| row_distance(prev[pi].frame, prev[*other].frame));
+        near.truncate(NEIGHBORS);
+        near
+    };
+
     let mut used_prev = vec![false; prev.len()];
     let mut used_curr = vec![false; curr.len()];
     let mut pairs = Vec::new();
+    for &(pi, ci) in &landmarks {
+        let Some(ci) = ci.filter(|ci| !used_curr[*ci]) else {
+            continue;
+        };
+        // A label such as "Online" can be unique on both screens and still belong to another row.
+        let moved_with_a_neighbor = || {
+            neighbors(pi).iter().any(|(other, place)| {
+                place.is_some_and(|place| same_offset(offset(pi, ci), offset(*other, place)))
+            })
+        };
+        let id_is_unique = unique_id[pi] == Some(ci);
+        let same = (id_is_unique && old_labels[pi] == new_labels[ci]) || moved_with_a_neighbor();
+        if same || id_is_unique || nonempty(prev[pi].id.as_deref()).is_none() {
+            used_prev[pi] = true;
+            used_curr[ci] = true;
+            pairs.push((pi, ci, same));
+        }
+    }
 
-    match_pass(
-        prev,
-        curr,
-        &mut used_prev,
-        &mut used_curr,
-        &mut pairs,
-        |a, b| ids_match(a, b) && classes_match(a, b),
-    );
-    match_pass(
-        prev,
-        curr,
-        &mut used_prev,
-        &mut used_curr,
-        &mut pairs,
-        |a, b| classes_match(a, b) && labels_match(a, b) && labels_present(a) && labels_present(b),
-    );
-    match_pass(
-        prev,
-        curr,
-        &mut used_prev,
-        &mut used_curr,
-        &mut pairs,
-        |a, b| classes_match(a, b) && labels_match(a, b),
-    );
-    match_nearest(prev, curr, &mut used_prev, &mut used_curr, &mut pairs);
+    // Where the closest landmark says an element went.
+    let followed: Vec<(usize, (i64, i64))> = (0..prev.len())
+        .filter(|pi| !used_prev[*pi])
+        .filter_map(|pi| {
+            let &(other, place) = *neighbors(pi).first()?;
+            let known = pairs.iter().any(|(p, _, same)| *p == other && *same);
+            Some((pi, offset(other, place.filter(|_| known)?)))
+        })
+        .collect();
+    for same_label in [true, false] {
+        for &(pi, moved) in &followed {
+            if used_prev[pi] {
+                continue;
+            }
+            let found = (0..curr.len()).find(|&ci| {
+                !used_curr[ci]
+                    && old_kinds[pi] == new_kinds[ci]
+                    && (old_labels[pi] == new_labels[ci]) == same_label
+                    && same_offset(offset(pi, ci), moved)
+                    && !(same_label && frame_size_changed(prev[pi].frame, curr[ci].frame))
+            });
+            if let Some(ci) = found {
+                used_prev[pi] = true;
+                used_curr[ci] = true;
+                // With a repeated ID and another text, it may just as well be another row.
+                pairs.push((pi, ci, same_label));
+            }
+        }
+    }
+
+    let mut unsure = Vec::new();
+    match_nearest(prev, curr, &mut used_prev, &mut used_curr, &mut unsure);
+    pairs.extend(unsure.into_iter().map(|(pi, ci)| (pi, ci, false)));
     pairs
 }
 
-fn match_pass(
-    prev: &[&InteractElement],
-    curr: &[&InteractElement],
-    used_prev: &mut [bool],
-    used_curr: &mut [bool],
-    pairs: &mut Vec<(usize, usize)>,
-    matches: impl Fn(&InteractElement, &InteractElement) -> bool,
-) {
-    for (pi, old) in prev.iter().enumerate() {
-        if used_prev[pi] {
-            continue;
-        }
-        let mut best: Option<(usize, i64)> = None;
-        for (ci, new) in curr.iter().enumerate() {
-            if used_curr[ci] || !matches(old, new) {
-                continue;
-            }
-            let dist = frame_l1(old.frame, new.frame);
-            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
-                best = Some((ci, dist));
-            }
-        }
-        if let Some((ci, _)) = best {
-            used_prev[pi] = true;
-            used_curr[ci] = true;
-            pairs.push((pi, ci));
-        }
+/// Gives equal keys on the two screens the same number.
+fn number_keys<'a, K: Eq + Hash>(
+    prev: &[&'a InteractElement],
+    curr: &[&'a InteractElement],
+    key: impl Fn(&'a InteractElement) -> K,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut numbers = HashMap::new();
+    let mut number = |el: &&'a InteractElement| {
+        let next = numbers.len();
+        *numbers.entry(key(el)).or_insert(next)
+    };
+    (
+        prev.iter().map(&mut number).collect(),
+        curr.iter().map(&mut number).collect(),
+    )
+}
+
+/// For each old key: whether it is unique on the old screen, and its match when it is also unique
+/// on the new one.
+fn unique_matches(old: &[usize], new: &[usize]) -> Vec<(bool, Option<usize>)> {
+    let mut places: HashMap<usize, (usize, Vec<usize>)> = HashMap::new();
+    for key in old {
+        places.entry(*key).or_default().0 += 1;
     }
+    for (ci, key) in new.iter().enumerate() {
+        places.entry(*key).or_default().1.push(ci);
+    }
+    old.iter()
+        .map(|key| match &places[key] {
+            (1, found) if found.len() == 1 => (true, Some(found[0])),
+            (count, _) => (*count == 1, None),
+        })
+        .collect()
+}
+
+fn same_offset(a: (i64, i64), b: (i64, i64)) -> bool {
+    (a.0 - b.0).abs() <= SCROLL_OFFSET_TOLERANCE_PX
+        && (a.1 - b.1).abs() <= SCROLL_OFFSET_TOLERANCE_PX
+}
+
+fn contains(outer: [i32; 4], inner: [i32; 4]) -> bool {
+    (0..2).all(|k| {
+        outer[k] <= inner[k]
+            && i64::from(outer[k]) + i64::from(outer[k + 2])
+                >= i64::from(inner[k]) + i64::from(inner[k + 2])
+    })
+}
+
+/// Distance between two centers in which the other end of a row is closer than the next row.
+fn row_distance(a: [i32; 4], b: [i32; 4]) -> i64 {
+    let center = |f: [i32; 4], k: usize| i64::from(f[k]) * 2 + i64::from(f[k + 2]);
+    (center(a, 1) - center(b, 1)).abs() * 8 + (center(a, 0) - center(b, 0)).abs()
 }
 
 fn match_nearest(
@@ -325,13 +425,6 @@ fn match_nearest(
             used_curr[ci] = true;
             pairs.push((pi, ci));
         }
-    }
-}
-
-fn ids_match(a: &InteractElement, b: &InteractElement) -> bool {
-    match (nonempty(a.id.as_deref()), nonempty(b.id.as_deref())) {
-        (Some(left), Some(right)) => left == right,
-        _ => false,
     }
 }
 
@@ -805,6 +898,102 @@ mod tests {
         assert!(diff.changed);
         assert_eq!(diff.scroll, Some(ScrollShift { dx: 0, dy: -240 }));
         assert!(format_diff_compact(&diff).contains("scroll 0,-240"));
+    }
+
+    /// Rows of one list, as Android reports them: every row has the same IDs and a "Delete" button.
+    fn contact_rows(names: &[(&str, &str)], top: i32) -> Vec<InteractElement> {
+        let mut rows = vec![el(
+            "",
+            "android.widget.TextView",
+            "Contacts",
+            Some("id/toolbar"),
+            [0, 100, 1080, 140],
+        )];
+        // The list and its parents stay in place while the rows move.
+        for id in ["id/content", "id/list_container", "id/list"] {
+            let class = "android.widget.FrameLayout";
+            rows.push(el("", class, "", Some(id), [0, 280, 1080, 800]));
+        }
+        for ((name, status), y) in names.iter().zip((top..).step_by(180)) {
+            let (title, button) = ("android.widget.TextView", "android.widget.ImageButton");
+            rows.push(el("", title, name, Some("id/title"), [60, y, 700, 60]));
+            rows.push(el(
+                "",
+                title,
+                status,
+                Some("id/status"),
+                [60, y + 70, 700, 50],
+            ));
+            rows.push(el(
+                "",
+                button,
+                "Delete",
+                Some("id/delete"),
+                [920, y, 120, 120],
+            ));
+        }
+        for (idx, row) in rows.iter_mut().enumerate() {
+            row.r#ref = Some(format!("e{idx}"));
+        }
+        rows
+    }
+
+    #[test]
+    fn refs_follow_rows_that_share_ids_when_a_list_scrolls() {
+        let (away, online) = ("Away", "Online");
+        let before = [
+            ("Mom", away),
+            ("Boss", away),
+            ("Ada", online),
+            ("Ben", away),
+        ];
+        let after = [
+            ("Ada", online),
+            ("Ben", away),
+            ("Cleo", online),
+            ("Dan", away),
+        ];
+        // 360 px is two rows, so other rows land exactly where the old ones were.
+        for (top, dy) in [(300, -360), (287, -373)] {
+            let diff = diff_snapshots(
+                Some(&screen(1, "com.example", contact_rows(&before, 300))),
+                &screen(2, "com.example", contact_rows(&after, top)),
+                Some(Platform::Android),
+                Vec::new(),
+            );
+            // Toolbar and list, then name, status and button of Ada and Ben. Mom and Boss are gone.
+            let same = [
+                ("e0", "e0"),
+                ("e1", "e1"),
+                ("e2", "e2"),
+                ("e3", "e3"),
+                ("e10", "e4"),
+                ("e11", "e5"),
+                ("e12", "e6"),
+                ("e13", "e7"),
+                ("e14", "e8"),
+                ("e15", "e9"),
+            ];
+            let same = same.map(|(old, new)| (old.to_string(), new.to_string()));
+            assert_eq!(diff.refs, BTreeMap::from(same), "moved by {dy}");
+            assert_eq!(diff.scroll, Some(ScrollShift { dx: 0, dy }));
+        }
+    }
+
+    #[test]
+    fn a_row_that_changes_in_place_is_reported_as_changed() {
+        let before = [("Mom", "Away"), ("Boss", "Away"), ("Ada", "Away")];
+        let after = [("Mom", "Away"), ("Boss", "Online"), ("Ada", "Away")];
+        let diff = diff_snapshots(
+            Some(&screen(1, "com.example", contact_rows(&before, 300))),
+            &screen(2, "com.example", contact_rows(&after, 300)),
+            Some(Platform::Android),
+            Vec::new(),
+        );
+        assert_eq!(format_diff_compact(&diff), "diff changed ~1");
+        // "Boss" is still e7. His status e8 has another text and an ID that every row has.
+        assert!(diff.refs.len() == 12 && diff.refs.iter().all(|(old, new)| old == new));
+        assert!(!diff.refs.contains_key("e8"));
     }
 
     #[test]
