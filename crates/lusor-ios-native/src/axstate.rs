@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use lusor_format::quote_tree_value;
 use plist::Value;
 
 const ATTR_LABEL: &str = "3";
@@ -448,7 +449,7 @@ pub fn render(els: &[AxElem]) -> Rendered {
             line.push_str(&format!(", placeholderValue: '{ph}'"));
         }
         if !value.is_empty() {
-            line.push_str(&format!(", value: {value}"));
+            line.push_str(&format!(", value: {}", quote_tree_value(&value)));
         }
         if e.roles().iter().any(|r| r == "Selected") {
             line.push_str(", Selected");
@@ -524,4 +525,64 @@ pub fn state_json(r: &Rendered, package: &str, metrics: serde_json::Value) -> se
         },
         "metrics": metrics,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn elem(oid: u64, attrs: &[(&str, AxV)]) -> AxElem {
+        AxElem {
+            oid,
+            pid: 1,
+            attrs: attrs
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), value.clone()))
+                .collect(),
+        }
+    }
+
+    fn text(value: &str) -> AxV {
+        AxV::S(value.to_string())
+    }
+
+    #[test]
+    fn quotes_field_text_that_ends_like_a_state_marker() {
+        let field = |oid: u64, value: &str, enabled: bool| {
+            elem(
+                oid,
+                &[
+                    (ATTR_ROLE_DESC, text("Text Field")),
+                    (ATTR_FRAME, text("{{16, 100}, {300, 44}}")),
+                    (ATTR_LABEL, text("Title")),
+                    (ATTR_VALUE, text(value)),
+                    (ATTR_ENABLED, AxV::B(enabled)),
+                ],
+            )
+        };
+        let app = elem(
+            1,
+            &[
+                (ATTR_FRAME, text("{{0, 0}, {402, 874}}")),
+                (
+                    ATTR_CHILDREN,
+                    AxV::L(vec![AxV::E(2, 1), AxV::E(3, 1), AxV::E(4, 1)]),
+                ),
+            ],
+        );
+        let rendered = render(&[
+            app,
+            field(2, "Wi-Fi, Disabled", true),
+            field(3, "Wi-Fi, Disabled", false),
+            field(4, "Wi-Fi", false),
+        ]);
+        let lines: Vec<&str> = rendered.tree.lines().map(str::trim).collect();
+        let head = "TextField, {{16.0, 100.0}, {300.0, 44.0}}, label: 'Title'";
+        assert_eq!(lines[1], format!("{head}, value: 'Wi-Fi, Disabled'"));
+        assert_eq!(
+            lines[2],
+            format!("{head}, value: 'Wi-Fi, Disabled', Disabled")
+        );
+        assert_eq!(lines[3], format!("{head}, value: Wi-Fi, Disabled"));
+    }
 }

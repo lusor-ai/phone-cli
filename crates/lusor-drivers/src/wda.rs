@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use lusor_format::unquote_tree_value;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
@@ -642,6 +643,8 @@ fn parse_screen_bounds_json(value: &Value) -> Option<ScreenSize> {
 ///
 /// Follows the exact ordered field grammar emitted by `LusorCompressedTree.m`:
 /// `Type, {{x, y}, {w, h}}[, identifier: '...'][, label: '...'][, placeholderValue: '...'][, value: ...][, Selected][, Disabled][, Keyboard Focused|, Focused]`.
+/// A value that itself ends like a state marker arrives in single quotes, see
+/// [`lusor_format::quote_tree_value`].
 #[must_use]
 pub fn parse_wda_a11y_tree(tree: &str) -> Vec<InteractElement> {
     let mut out = Vec::new();
@@ -785,7 +788,7 @@ fn parse_compressed_tree_tail(tail: &str) -> CompressedTreeTail {
 
     if let Some(raw_value) = rest.strip_prefix(", value: ") {
         if !raw_value.is_empty() {
-            out.value = Some(raw_value.to_string());
+            out.value = Some(unquote_tree_value(raw_value).to_string());
         }
     }
 
@@ -1206,6 +1209,36 @@ Application, label: 'Settings'
         assert_eq!(els[2].selected, None);
         assert_eq!(els[2].focused, Some(true));
         assert_eq!(els[2].disabled, None);
+    }
+
+    #[test]
+    fn keeps_field_text_that_ends_like_a_state_marker() {
+        let head = "TextField, {{16.0, 100.0}, {300.0, 44.0}}, label: 'Title', value: ";
+        let read = |tail: &str| {
+            let mut els = parse_wda_a11y_tree(&format!("{head}{tail}"));
+            assert_eq!(els.len(), 1);
+            let el = els.remove(0);
+            (el.value, el.selected, el.disabled, el.focused)
+        };
+        let text = |value: &str| Some(value.to_string());
+
+        assert_eq!(
+            read("'Wi-Fi, Disabled'"),
+            (text("Wi-Fi, Disabled"), None, None, None)
+        );
+        assert_eq!(
+            read("'Wi-Fi, Disabled', Disabled"),
+            (text("Wi-Fi, Disabled"), None, Some(true), None)
+        );
+        assert_eq!(
+            read("'Seats, Selected', Keyboard Focused"),
+            (text("Seats, Selected"), None, None, Some(true))
+        );
+        assert_eq!(
+            read("Wi-Fi, Disabled"),
+            (text("Wi-Fi"), None, Some(true), None)
+        );
+        assert_eq!(read("'quoted'"), (text("'quoted'"), None, None, None));
     }
 
     #[test]
