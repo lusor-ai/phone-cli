@@ -587,6 +587,94 @@ fn type_clear_only_sends_empty_text_with_clear_on_android_and_ios() {
 }
 
 #[test]
+fn tap_avoids_overlapping_clickable_sibling_and_warns_when_fully_covered() {
+    let attach = InteractElement {
+        r#ref: None,
+        frame: [930, 1362, 158, 158],
+        text: None,
+        desc: Some("Attach media".to_string()),
+        id: None,
+        class: "android.widget.ImageView".to_string(),
+        value: None,
+        range: None,
+        checked: None,
+        selected: None,
+        disabled: None,
+        focused: None,
+        clickable: true,
+    };
+    let send = InteractElement {
+        r#ref: None,
+        frame: [887, 1362, 359, 158],
+        text: None,
+        desc: Some("Send".to_string()),
+        id: None,
+        class: "android.view.View".to_string(),
+        value: None,
+        range: None,
+        checked: None,
+        selected: None,
+        disabled: None,
+        focused: None,
+        clickable: true,
+    };
+
+    // Tapping Send shifts cleanly to the uncovered right region (1167, 1441) with no warning.
+    let mut backend = MockBackend::sample_android();
+    backend.device_size = Some(ScreenSize::new(1272, 2772));
+    backend.screen_elements = vec![attach.clone(), send.clone()];
+    let mut engine = InteractEngine::new(backend);
+    let out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Selector(Selector::desc("Send")),
+        },
+    )
+    .expect("tap Send");
+    assert_eq!(out.text, "ok: tapped desc \"Send\"");
+    assert_eq!(out.json["x"], json!(1167));
+    assert_eq!(out.json["y"], json!(1441));
+    assert!(out.json.get("warning").is_none());
+    assert_eq!(engine.backend().taps, vec![Point { x: 1167, y: 1441 }]);
+
+    // Tapping an element completely covered by a later clickable sibling surfaces an explicit warning.
+    let mut covered_backend = MockBackend::sample_android();
+    covered_backend.device_size = Some(ScreenSize::new(1272, 2772));
+    covered_backend.screen_elements = vec![attach, send];
+    let mut covered_engine = InteractEngine::new(covered_backend);
+    let snap = execute_engine_snapshot(&mut covered_engine, false).expect("snapshot");
+    let seq = snap.json["seq"].as_u64().expect("seq");
+    let warn_out = execute_engine_tap(
+        &mut covered_engine,
+        &TapSpec {
+            target: Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(seq),
+            },
+        },
+    )
+    .expect("tap covered Attach media");
+    assert!(
+        warn_out.text.starts_with("ok: tapped e0\nwarning: "),
+        "expected overlap warning in text output, got: {}",
+        warn_out.text
+    );
+    assert!(
+        warn_out.text.contains("[e1] \"Send\""),
+        "warning should name overlapping clickable element: {}",
+        warn_out.text
+    );
+    let warn = warn_out
+        .json
+        .get("warning")
+        .and_then(Value::as_str)
+        .expect("JSON should include warning");
+    assert!(warn.contains("[e1] \"Send\""));
+    assert_eq!(warn_out.json["x"], json!(1009));
+    assert_eq!(warn_out.json["y"], json!(1441));
+}
+
+#[test]
 fn untargeted_type_warns_when_cached_snapshot_has_no_focused_element() {
     let mut engine = InteractEngine::new(MockBackend::sample_android());
     let _ = execute_engine_snapshot(&mut engine, false).expect("snapshot");

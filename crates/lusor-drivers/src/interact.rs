@@ -174,7 +174,7 @@ const TEXT_INPUT_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Pause between checks while waiting for a text field to connect.
 const TEXT_INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ElementRect {
     x1: i64,
     y1: i64,
@@ -184,6 +184,21 @@ struct ElementRect {
 }
 
 impl ElementRect {
+    fn from_bounds(x1: i64, y1: i64, x2: i64, y2: i64) -> Option<Self> {
+        if x2 <= x1 || y2 <= y1 {
+            return None;
+        }
+        let lw = x2 - x1;
+        let lh = y2 - y1;
+        Some(Self {
+            x1,
+            y1,
+            x2,
+            y2,
+            area: lw.saturating_mul(lh),
+        })
+    }
+
     fn from_frame(frame: Frame) -> Option<Self> {
         let [x, y, w, h] = frame;
         if w <= 0 || h <= 0 {
@@ -191,15 +206,44 @@ impl ElementRect {
         }
         let x1 = i64::from(x);
         let y1 = i64::from(y);
-        let lw = i64::from(w);
-        let lh = i64::from(h);
-        Some(Self {
-            x1,
-            y1,
-            x2: x1 + lw,
-            y2: y1 + lh,
-            area: lw * lh,
-        })
+        Self::from_bounds(x1, y1, x1 + i64::from(w), y1 + i64::from(h))
+    }
+
+    const fn width(self) -> i64 {
+        self.x2 - self.x1
+    }
+
+    const fn height(self) -> i64 {
+        self.y2 - self.y1
+    }
+
+    fn min_side(self) -> i64 {
+        self.width().min(self.height())
+    }
+
+    const fn intersects(self, other: Self) -> bool {
+        self.x1 < other.x2 && other.x1 < self.x2 && self.y1 < other.y2 && other.y1 < self.y2
+    }
+
+    fn clip_to_screen(self, screen: Option<ScreenSize>) -> Option<Self> {
+        let Some(size) = screen.filter(|s| s.width > 0 && s.height > 0) else {
+            return Some(self);
+        };
+        Self::from_bounds(
+            self.x1.max(0),
+            self.y1.max(0),
+            self.x2.min(i64::from(size.width)),
+            self.y2.min(i64::from(size.height)),
+        )
+    }
+
+    fn to_frame(self) -> Option<Frame> {
+        Some([
+            i32::try_from(self.x1).ok()?,
+            i32::try_from(self.y1).ok()?,
+            i32::try_from(self.width()).ok()?,
+            i32::try_from(self.height()).ok()?,
+        ])
     }
 
     fn center(self) -> (i64, i64) {
@@ -775,6 +819,320 @@ pub fn compute_occluders(
     out
 }
 
+/// Minimum span (pixels on Android, points on iOS) required for an uncovered sub-region
+/// to be chosen as an alternate tap target instead of emitting an overlap warning.
+const MIN_UNCOVERED_TAP_SPAN: i64 = 8;
+/// Comfortable touch clearance used to prefer well-proportioned regions over thin strips.
+const COMFORTABLE_TOUCH_SPAN: i64 = 48;
+/// Upper bound on overlapping obstacles subtracted from one target frame.
+const MAX_TAP_OBSTACLES: usize = 64;
+/// Upper bound on intermediate uncovered candidate rectangles kept during subtraction.
+const MAX_UNCOVERED_CANDIDATES: usize = 128;
+
+/// Details of a competing interactive element that covers a resolved tap point
+/// when no uncovered region inside the target frame is available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TapOverlap {
+    /// Snapshot reference (`e0`, `e1`, ...) of the overlapping element when stamped.
+    pub r#ref: Option<String>,
+    /// Semantic label (`text`, else `desc`, else `id`) of the overlapping element when available.
+    pub label: Option<String>,
+    /// Native widget class name of the overlapping element.
+    pub class: String,
+}
+
+impl TapOverlap {
+    fn from_element(el: &InteractElement) -> Self {
+        Self {
+            r#ref: el.r#ref.clone(),
+            label: el.semantic_label(),
+            class: el.class.clone(),
+        }
+    }
+}
+
+/// Safe tap point resolution outcome for a snapshot element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTapPoint {
+    /// Chosen tap point (box center, or midpoint of the best uncovered sub-region).
+    pub point: Point,
+    /// Bounding frame inside which humanized tap jitter can land safely.
+    pub tap_frame: Frame,
+    /// Present only when the midpoint lands inside another interactive element and no
+    /// usable uncovered region exists inside the target frame.
+    pub overlap: Option<TapOverlap>,
+}
+
+fn primary_text_or_desc(el: &InteractElement) -> Option<&str> {
+    [el.text.as_deref(), el.desc.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(trim_js_whitespace)
+        .find(|s| !s.is_empty())
+}
+
+fn is_competing_tap_obstacle(
+    target: &InteractElement,
+    target_rect: ElementRect,
+    clipped_target: ElementRect,
+    target_idx: usize,
+    other: &InteractElement,
+    other_meta: OccluderMeta,
+    other_idx: usize,
+) -> bool {
+    if other_idx == target_idx || other.disabled == Some(true) || !other_meta.interactive {
+        return false;
+    }
+    let other_rect = other_meta.rect;
+    if !other_rect.intersects(clipped_target) {
+        return false;
+    }
+    let other_in_target =
+        other_rect.is_contained_within(target_rect, OCCLUSION_CONTAINMENT_TOLERANCE_PX);
+    let target_in_other =
+        target_rect.is_contained_within(other_rect, OCCLUSION_CONTAINMENT_TOLERANCE_PX);
+    // Co-located identical-bounds wrappers represent the same control.
+    if other_in_target && target_in_other {
+        return false;
+    }
+    // Earlier enclosing containers (cards, rows, toolbars) sit behind child controls.
+    if other_idx < target_idx && target_in_other {
+        return false;
+    }
+    // Later strictly contained nodes may be inner wrappers of the same button unless both
+    // elements carry distinct text/desc labels.
+    if other_idx > target_idx && other_in_target {
+        return match (primary_text_or_desc(target), primary_text_or_desc(other)) {
+            (Some(target_label), Some(other_label)) => {
+                !target_label.eq_ignore_ascii_case(other_label)
+            }
+            _ => false,
+        };
+    }
+    true
+}
+
+fn prune_dominated_rects(rects: &[ElementRect]) -> Vec<ElementRect> {
+    let mut kept: Vec<ElementRect> = Vec::with_capacity(rects.len());
+    for (idx, candidate) in rects.iter().enumerate() {
+        let dominated = rects.iter().enumerate().any(|(other_idx, other)| {
+            if other_idx == idx {
+                return false;
+            }
+            if candidate == other {
+                return other_idx < idx;
+            }
+            candidate.is_contained_within(*other, 0)
+        });
+        if !dominated {
+            kept.push(*candidate);
+        }
+    }
+    if kept.len() > MAX_UNCOVERED_CANDIDATES {
+        kept.sort_by_key(|r| std::cmp::Reverse(r.area));
+        kept.truncate(MAX_UNCOVERED_CANDIDATES);
+    }
+    kept
+}
+
+fn subtract_obstacle_rect(regions: Vec<ElementRect>, obs: ElementRect) -> Vec<ElementRect> {
+    let mut next = Vec::with_capacity(regions.len().saturating_mul(2));
+    for r in regions {
+        if !r.intersects(obs) {
+            next.push(r);
+            continue;
+        }
+        if obs.x1 > r.x1 {
+            if let Some(left) = ElementRect::from_bounds(r.x1, r.y1, obs.x1, r.y2) {
+                next.push(left);
+            }
+        }
+        if obs.x2 < r.x2 {
+            if let Some(right) = ElementRect::from_bounds(obs.x2, r.y1, r.x2, r.y2) {
+                next.push(right);
+            }
+        }
+        if obs.y1 > r.y1 {
+            if let Some(top) = ElementRect::from_bounds(r.x1, r.y1, r.x2, obs.y1) {
+                next.push(top);
+            }
+        }
+        if obs.y2 < r.y2 {
+            if let Some(bottom) = ElementRect::from_bounds(r.x1, obs.y2, r.x2, r.y2) {
+                next.push(bottom);
+            }
+        }
+    }
+    prune_dominated_rects(&next)
+}
+
+fn pick_best_uncovered_region(
+    clipped_target: ElementRect,
+    obstacles: &[ElementRect],
+    center: (i64, i64),
+    screen: Option<ScreenSize>,
+) -> Option<(Point, Frame)> {
+    let mut regions = vec![clipped_target];
+    for obs in obstacles {
+        regions = subtract_obstacle_rect(regions, *obs);
+        if regions.is_empty() {
+            return None;
+        }
+    }
+
+    let min_w = MIN_UNCOVERED_TAP_SPAN.min(clipped_target.width());
+    let min_h = MIN_UNCOVERED_TAP_SPAN.min(clipped_target.height());
+    let (cx, cy) = center;
+
+    regions
+        .into_iter()
+        .filter_map(|r| {
+            if r.width() < min_w || r.height() < min_h {
+                return None;
+            }
+            let (px, py) = r.center();
+            if let Some(size) = screen.filter(|s| s.width > 0 && s.height > 0) {
+                if px < 0 || py < 0 || px > i64::from(size.width) || py > i64::from(size.height) {
+                    return None;
+                }
+            }
+            if obstacles.iter().any(|obs| obs.contains_point(px, py)) {
+                return None;
+            }
+            let point = Point {
+                x: i32::try_from(px).ok()?,
+                y: i32::try_from(py).ok()?,
+            };
+            let tap_frame = r.to_frame()?;
+            let dx = i128::from(px - cx);
+            let dy = i128::from(py - cy);
+            let dist_sq = dx * dx + dy * dy;
+            let score = (
+                r.min_side().min(COMFORTABLE_TOUCH_SPAN),
+                r.area,
+                r.min_side(),
+                std::cmp::Reverse(dist_sq),
+                std::cmp::Reverse(r.x1),
+                std::cmp::Reverse(r.y1),
+            );
+            Some((score, point, tap_frame))
+        })
+        .max_by_key(|(score, _, _)| *score)
+        .map(|(_, point, tap_frame)| (point, tap_frame))
+}
+
+fn format_tap_overlap_warning(point: Point, overlap: &TapOverlap) -> String {
+    let other = match (&overlap.r#ref, &overlap.label) {
+        (Some(r), Some(lbl)) => format!("[{r}] \"{lbl}\""),
+        (Some(r), None) => format!("[{r}] ({})", overlap.class),
+        (None, Some(lbl)) => format!("\"{lbl}\""),
+        (None, None) => overlap.class.clone(),
+    };
+    format!(
+        "tap point ({}, {}) also falls inside overlapping clickable element {other}; verify the screen before assuming the target activated",
+        point.x, point.y
+    )
+}
+
+/// Resolves a safe tap point for `elements[target_idx]` within `screen`.
+///
+/// Returns the exact box center when the midpoint does not fall inside another competing
+/// interactive element. When the midpoint lands inside a competing clickable or interactive
+/// control, subtracts overlapping interactive controls from the visible target frame and
+/// picks the midpoint of the best uncovered sub-region. If no usable uncovered region exists,
+/// preserves the original midpoint and reports the overlapping control in
+/// [`ResolvedTapPoint::overlap`].
+#[must_use]
+pub fn resolve_element_tap_point(
+    elements: &[InteractElement],
+    screen: Option<ScreenSize>,
+    target_idx: usize,
+) -> Option<ResolvedTapPoint> {
+    let target = elements.get(target_idx)?;
+    let center = target.frame_center(screen)?;
+    let target_rect = ElementRect::from_frame(target.frame)?;
+    let clipped_target = target_rect.clip_to_screen(screen)?;
+
+    let cx = i64::from(center.x);
+    let cy = i64::from(center.y);
+    let screen_dims = screen.map(|s| (f64::from(s.width), f64::from(s.height)));
+    let valid_screen = valid_screen_dimensions(screen_dims);
+    let platform = detect_occlusion_platform(elements);
+
+    let mut covering_obstacle: Option<(i64, usize)> = None;
+    for (idx, other) in elements.iter().enumerate() {
+        let Some(other_meta) = build_occluder_meta(other, valid_screen, platform) else {
+            continue;
+        };
+        if !is_competing_tap_obstacle(
+            target,
+            target_rect,
+            clipped_target,
+            target_idx,
+            other,
+            other_meta,
+            idx,
+        ) {
+            continue;
+        }
+        if other_meta.rect.contains_point(cx, cy) {
+            let is_better = covering_obstacle.is_none_or(|(best_area, best_idx)| {
+                (std::cmp::Reverse(other_meta.rect.area), idx)
+                    > (std::cmp::Reverse(best_area), best_idx)
+            });
+            if is_better {
+                covering_obstacle = Some((other_meta.rect.area, idx));
+            }
+        }
+    }
+
+    let Some((_, cover_idx)) = covering_obstacle else {
+        return Some(ResolvedTapPoint {
+            point: center,
+            tap_frame: target.frame,
+            overlap: None,
+        });
+    };
+
+    let mut obstacles: Vec<ElementRect> = elements
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, other)| {
+            let other_meta = build_occluder_meta(other, valid_screen, platform)?;
+            is_competing_tap_obstacle(
+                target,
+                target_rect,
+                clipped_target,
+                target_idx,
+                other,
+                other_meta,
+                idx,
+            )
+            .then_some(other_meta.rect)
+        })
+        .collect();
+    if obstacles.len() > MAX_TAP_OBSTACLES {
+        obstacles.sort_by_key(|r| r.area);
+        obstacles.truncate(MAX_TAP_OBSTACLES);
+    }
+
+    if let Some((point, tap_frame)) =
+        pick_best_uncovered_region(clipped_target, &obstacles, (cx, cy), screen)
+    {
+        Some(ResolvedTapPoint {
+            point,
+            tap_frame,
+            overlap: None,
+        })
+    } else {
+        Some(ResolvedTapPoint {
+            point: center,
+            tap_frame: target.frame,
+            overlap: Some(TapOverlap::from_element(&elements[cover_idx])),
+        })
+    }
+}
+
 /// Unstamped screen capture returned by an [`InteractBackend`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RawScreen {
@@ -991,14 +1349,20 @@ pub enum InteractError {
 /// Resolution output from [`InteractEngine::resolve_target`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedTarget {
-    /// Box-center (or explicit) target coordinates.
+    /// Selected target coordinates (box center, uncovered sub-region center, or explicit coords).
     pub point: Point,
     /// Matched element, when resolved from a ref or selector.
     pub element: Option<InteractElement>,
+    /// Safe bounding frame for humanized tap jitter (`Some(sub_frame)` when shifted off an
+    /// overlapping interactive control, otherwise the element frame).
+    pub tap_frame: Option<Frame>,
     /// Canonical snapshot reference, when available.
     pub r#ref: Option<String>,
     /// Semantic label of the matched element, never raw `eN`.
     pub semantic_label: Option<String>,
+    /// Non-empty warning when the resolved tap point still lands inside an overlapping
+    /// interactive element because no usable uncovered region was available.
+    pub overlap_warning: Option<String>,
 }
 
 /// How [`InteractEngine::fill`] dispatched the fill action.
@@ -2633,8 +2997,10 @@ impl<B: InteractBackend> InteractEngine<B> {
                 Ok(ResolvedTarget {
                     point: *point,
                     element: None,
+                    tap_frame: None,
                     r#ref: None,
                     semantic_label: None,
+                    overlap_warning: None,
                 })
             }
             Target::Ref { r#ref, seq } => self.resolve_ref(r#ref, *seq),
@@ -2731,7 +3097,8 @@ impl<B: InteractBackend> InteractEngine<B> {
             )));
         }
 
-        let Some(point) = element.frame_center(snap.size) else {
+        let Some(resolved_tap) = resolve_element_tap_point(&snap.elements, snap.size, element_idx)
+        else {
             return Err(InteractError::InvalidFrame(format!(
                 "snapshot ref \"{}\" has no valid on-screen frame",
                 parsed.canonical_ref
@@ -2739,11 +3106,17 @@ impl<B: InteractBackend> InteractEngine<B> {
         };
 
         let semantic_label = element.semantic_label();
+        let overlap_warning = resolved_tap
+            .overlap
+            .as_ref()
+            .map(|ov| format_tap_overlap_warning(resolved_tap.point, ov));
         Ok(ResolvedTarget {
-            point,
+            point: resolved_tap.point,
+            tap_frame: Some(resolved_tap.tap_frame),
             r#ref: Some(parsed.canonical_ref),
             semantic_label,
             element: Some(element.clone()),
+            overlap_warning,
         })
     }
 
@@ -2812,7 +3185,19 @@ impl<B: InteractBackend> InteractEngine<B> {
             )));
         }
 
-        let Some(point) = picked.frame_center(screen.size) else {
+        let picked_idx = screen
+            .elements
+            .iter()
+            .position(|el| std::ptr::eq(el, picked))
+            .ok_or_else(|| {
+                InteractError::Driver(
+                    "matched element not found in active snapshot during selector resolution"
+                        .to_string(),
+                )
+            })?;
+        let Some(resolved_tap) =
+            resolve_element_tap_point(&screen.elements, screen.size, picked_idx)
+        else {
             return Err(InteractError::InvalidFrame(format!(
                 "selector {}=\"{}\" matched an element with no usable bounds",
                 selector.kind.as_str(),
@@ -2820,11 +3205,17 @@ impl<B: InteractBackend> InteractEngine<B> {
             )));
         };
 
+        let overlap_warning = resolved_tap
+            .overlap
+            .as_ref()
+            .map(|ov| format_tap_overlap_warning(resolved_tap.point, ov));
         Ok(ResolvedTarget {
-            point,
+            point: resolved_tap.point,
+            tap_frame: Some(resolved_tap.tap_frame),
             r#ref: picked.r#ref.clone(),
             semantic_label: picked.semantic_label(),
             element: Some(picked.clone()),
+            overlap_warning,
         })
     }
 
@@ -2859,7 +3250,9 @@ impl<B: InteractBackend> InteractEngine<B> {
     ) -> Result<HumanizedTapDispatch, InteractError> {
         let mut resolved = self.resolve_target_for(target, SelectorIntent::Tap)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
-        let frame = resolved.element.as_ref().map(|e| e.frame);
+        let frame = resolved
+            .tap_frame
+            .or_else(|| resolved.element.as_ref().map(|e| e.frame));
         self.invalidate();
         let outcome = self
             .backend
@@ -2967,7 +3360,9 @@ impl<B: InteractBackend> InteractEngine<B> {
         validate_engine_type_text(text, "fill", clear)?;
         let mut resolved = self.resolve_target_for(target, SelectorIntent::Fill)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
-        let frame = resolved.element.as_ref().map(|e| e.frame);
+        let frame = resolved
+            .tap_frame
+            .or_else(|| resolved.element.as_ref().map(|e| e.frame));
         let opens_field = self.may_open_another_field(&resolved);
         self.invalidate();
 
@@ -7552,6 +7947,360 @@ mod tests {
         assert_eq!(
             not_found_msg(desc_missing_err),
             "selector desc=\"Missing\" was not found on the screen"
+        );
+    }
+
+    fn tap_test_el(
+        text: Option<&str>,
+        desc: Option<&str>,
+        class: &str,
+        frame: Frame,
+        clickable: bool,
+    ) -> InteractElement {
+        let mut out = sample_el(text.unwrap_or(""), desc, None, class, frame);
+        if text.is_none() {
+            out.text = None;
+        }
+        out.clickable = clickable;
+        out
+    }
+
+    #[test]
+    fn tap_avoids_overlapping_clickable_sibling_at_midpoint_telegram_send() {
+        let screen = Some(ScreenSize::new(1272, 2772));
+        let attach = tap_test_el(
+            None,
+            Some("Attach media"),
+            "android.widget.ImageView",
+            [930, 1362, 158, 158],
+            true,
+        );
+        let send = tap_test_el(
+            None,
+            Some("Send"),
+            "android.view.View",
+            [887, 1362, 359, 158],
+            true,
+        );
+
+        // Tap by --desc "Send" shifts from midpoint (1067, 1441) inside Attach media to
+        // the uncovered right region [1088..1246, 1362..1520] midpoint (1167, 1441).
+        let mut backend = MockBackend::new(Platform::Android, vec![attach.clone(), send.clone()]);
+        backend.screen.size = screen;
+        let mut engine = InteractEngine::new(backend);
+        let resolved = engine
+            .tap(&Target::Selector(Selector::desc("Send")))
+            .expect("tap Send by desc");
+        assert_eq!(resolved.point, Point { x: 1167, y: 1441 });
+        assert_eq!(resolved.tap_frame, Some([1088, 1362, 158, 158]));
+        assert!(resolved.overlap_warning.is_none());
+        assert_eq!(
+            engine.backend().calls,
+            vec![Call::ReadScreen, Call::Tap(Point { x: 1167, y: 1441 })]
+        );
+
+        // Tap by snapshot ref e1 resolves the exact same uncovered point.
+        let mut backend_ref = MockBackend::new(Platform::Android, vec![attach, send]);
+        backend_ref.screen.size = screen;
+        let mut engine_ref = InteractEngine::new(backend_ref);
+        let snap = engine_ref.state().expect("snapshot");
+        let resolved_ref = engine_ref
+            .tap(&Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(snap.seq),
+            })
+            .expect("tap Send by ref");
+        assert_eq!(resolved_ref.point, Point { x: 1167, y: 1441 });
+        assert!(resolved_ref.overlap_warning.is_none());
+        assert_eq!(
+            engine_ref.backend().calls,
+            vec![Call::ReadScreen, Call::Tap(Point { x: 1167, y: 1441 })]
+        );
+    }
+
+    #[test]
+    fn tap_avoids_multiple_overlapping_clickable_siblings_and_partial_overlap() {
+        let screen = Some(ScreenSize::new(1272, 2772));
+        // Multiple obstacles: center covered by Attach media, right covered by Voice;
+        // surviving left region [800..930, 1362..1520] midpoint is (865, 1441).
+        let attach = tap_test_el(
+            None,
+            Some("Attach media"),
+            "android.widget.ImageView",
+            [930, 1362, 158, 158],
+            true,
+        );
+        let voice = tap_test_el(
+            None,
+            Some("Voice message"),
+            "android.widget.ImageView",
+            [1088, 1362, 158, 158],
+            true,
+        );
+        let send = tap_test_el(
+            None,
+            Some("Send"),
+            "android.view.View",
+            [800, 1362, 446, 158],
+            true,
+        );
+
+        let resolved = resolve_element_tap_point(&[attach, voice, send], screen, 2)
+            .expect("resolved tap point");
+        assert_eq!(resolved.point, Point { x: 865, y: 1441 });
+        assert_eq!(resolved.tap_frame, [800, 1362, 130, 158]);
+        assert!(resolved.overlap.is_none());
+
+        // Partial overlap (neither contains the other): obstacle covers target midpoint (1100, 1441),
+        // leaving uncovered right region [1120..1200, 1362..1520] with midpoint (1160, 1441).
+        let left_btn = tap_test_el(
+            Some("Attach"),
+            None,
+            "android.widget.Button",
+            [900, 1362, 220, 158],
+            true,
+        );
+        let right_btn = tap_test_el(
+            Some("Send"),
+            None,
+            "android.widget.Button",
+            [1000, 1362, 200, 158],
+            true,
+        );
+        let partial = resolve_element_tap_point(&[left_btn, right_btn], screen, 1)
+            .expect("resolved partial overlap");
+        assert_eq!(partial.point, Point { x: 1160, y: 1441 });
+        assert_eq!(partial.tap_frame, [1120, 1362, 80, 158]);
+        assert!(partial.overlap.is_none());
+    }
+
+    #[test]
+    fn tap_warns_when_overlapping_clickable_sibling_leaves_no_usable_uncovered_region() {
+        let screen = Some(ScreenSize::new(1272, 2772));
+        // Obstacle leaves only a 2px sliver on each side (< MIN_UNCOVERED_TAP_SPAN).
+        let cover = tap_test_el(
+            None,
+            Some("Attach media"),
+            "android.widget.ImageView",
+            [932, 1362, 154, 158],
+            true,
+        );
+        let target = tap_test_el(
+            None,
+            Some("Send"),
+            "android.view.View",
+            [930, 1362, 158, 158],
+            true,
+        );
+
+        let mut backend = MockBackend::new(Platform::Android, vec![cover, target]);
+        backend.screen.size = screen;
+        let mut engine = InteractEngine::new(backend);
+        let snap = engine.state().expect("snapshot");
+        let resolved = engine
+            .tap(&Target::Ref {
+                r#ref: "e1".to_string(),
+                seq: Some(snap.seq),
+            })
+            .expect("tap still dispatches with overlap warning");
+        assert_eq!(resolved.point, Point { x: 1009, y: 1441 });
+        let warn = resolved
+            .overlap_warning
+            .as_deref()
+            .expect("overlap warning expected");
+        assert!(
+            warn.contains("[e0] \"Attach media\""),
+            "warning must name overlapping sibling, got: {warn}"
+        );
+        assert_eq!(
+            engine.backend().calls,
+            vec![Call::ReadScreen, Call::Tap(Point { x: 1009, y: 1441 })]
+        );
+    }
+
+    #[test]
+    fn tap_ignores_non_clickable_labels_disabled_siblings_ancestors_and_same_label_wrappers() {
+        let screen = Some(ScreenSize::new(1080, 2400));
+
+        // 1. Non-clickable TextView overlapping target center does not shift tap.
+        let non_clickable_label = tap_test_el(
+            Some("Badge"),
+            None,
+            "android.widget.TextView",
+            [400, 500, 120, 80],
+            false,
+        );
+        let row = tap_test_el(
+            Some("Open item"),
+            None,
+            "android.widget.LinearLayout",
+            [100, 480, 720, 120],
+            true,
+        );
+        let r1 = resolve_element_tap_point(&[non_clickable_label, row.clone()], screen, 1)
+            .expect("non-clickable label");
+        assert_eq!(r1.point, Point { x: 460, y: 540 });
+        assert!(r1.overlap.is_none());
+
+        // 2. Disabled clickable sibling does not shift tap.
+        let mut disabled_btn = tap_test_el(
+            None,
+            Some("Disabled"),
+            "android.widget.ImageView",
+            [400, 500, 120, 80],
+            true,
+        );
+        disabled_btn.disabled = Some(true);
+        let r2 = resolve_element_tap_point(&[disabled_btn, row.clone()], screen, 1)
+            .expect("disabled sibling");
+        assert_eq!(r2.point, Point { x: 460, y: 540 });
+        assert!(r2.overlap.is_none());
+
+        // 3. Earlier enclosing clickable ancestor card does not trigger overlap on child button.
+        let child_btn = tap_test_el(
+            Some("Follow"),
+            None,
+            "android.widget.Button",
+            [620, 500, 160, 80],
+            true,
+        );
+        let r3 = resolve_element_tap_point(&[row.clone(), child_btn], screen, 1)
+            .expect("child inside clickable ancestor");
+        assert_eq!(r3.point, Point { x: 700, y: 540 });
+        assert!(r3.overlap.is_none());
+
+        // 4. Co-located identical-bounds wrapper (within 1px) does not warn or shift.
+        let colocated = tap_test_el(
+            Some("Wrapper"),
+            None,
+            "android.widget.FrameLayout",
+            [100, 480, 720, 120],
+            true,
+        );
+        let r4 = resolve_element_tap_point(&[colocated, row.clone()], screen, 1)
+            .expect("co-located wrapper");
+        assert_eq!(r4.point, Point { x: 460, y: 540 });
+        assert!(r4.overlap.is_none());
+
+        // 5. Later padded inner button with same label is part of the same control.
+        let inner_same = tap_test_el(
+            Some("Open item"),
+            None,
+            "android.widget.Button",
+            [120, 490, 680, 100],
+            true,
+        );
+        let r5 = resolve_element_tap_point(&[row, inner_same], screen, 0)
+            .expect("same-label inner button");
+        assert_eq!(r5.point, Point { x: 460, y: 540 });
+        assert!(r5.overlap.is_none());
+    }
+
+    struct RecordingHumanizeBackend {
+        elements: Vec<InteractElement>,
+        size: ScreenSize,
+        recorded_frames: Vec<Option<Frame>>,
+        recorded_points: Vec<Point>,
+    }
+
+    impl InteractBackend for RecordingHumanizeBackend {
+        fn platform(&self) -> Platform {
+            Platform::Android
+        }
+        fn read_screen(&mut self) -> Result<RawScreen, String> {
+            Ok(RawScreen {
+                size: Some(self.size),
+                app: Some("org.telegram.messenger".to_string()),
+                elements: self.elements.clone(),
+                formatted: None,
+            })
+        }
+        fn tap(&mut self, point: Point) -> Result<(), String> {
+            self.recorded_points.push(point);
+            Ok(())
+        }
+        fn tap_humanized(
+            &mut self,
+            point: Point,
+            frame: Option<Frame>,
+            screen: Option<ScreenSize>,
+        ) -> Result<HumanizedTapOutcome, String> {
+            self.recorded_frames.push(frame);
+            let mut rng = HumanizeRng::new(42);
+            let planned = plan_humanized_tap(point, frame, screen, &mut rng);
+            self.recorded_points.push(planned.point);
+            Ok(HumanizedTapOutcome {
+                point: planned.point,
+                hold_ms: Some(planned.hold_ms),
+                hold_applied: true,
+            })
+        }
+        fn type_text(&mut self, _text: &str, _clear: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_value(&mut self, _frame: Frame, _value: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn key(&mut self, _key: Option<&str>, _keycode: Option<u32>) -> Result<(), String> {
+            Ok(())
+        }
+        fn swipe(&mut self, _start: Point, _end: Point, _duration_ms: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn back(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn home(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn recent(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn open_app(&mut self, _app: &str, _activity: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn tap_humanized_clamps_jitter_inside_uncovered_subregion() {
+        let attach = tap_test_el(
+            None,
+            Some("Attach media"),
+            "android.widget.ImageView",
+            [930, 1362, 158, 158],
+            true,
+        );
+        let send = tap_test_el(
+            None,
+            Some("Send"),
+            "android.view.View",
+            [887, 1362, 359, 158],
+            true,
+        );
+
+        let backend = RecordingHumanizeBackend {
+            elements: vec![attach, send],
+            size: ScreenSize::new(1272, 2772),
+            recorded_frames: Vec::new(),
+            recorded_points: Vec::new(),
+        };
+        let mut engine = InteractEngine::new(backend);
+        let dispatch = engine
+            .tap_humanized(&Target::Selector(Selector::desc("Send")))
+            .expect("humanized tap Send");
+        assert_eq!(
+            engine.backend().recorded_frames,
+            vec![Some([1088, 1362, 158, 158])]
+        );
+        assert!(
+            dispatch.resolved.point.x >= 1088 && dispatch.resolved.point.x < 1246,
+            "humanized tap x must stay inside uncovered Send region, got {:?}",
+            dispatch.resolved.point
+        );
+        assert!(
+            dispatch.resolved.point.y >= 1362 && dispatch.resolved.point.y < 1520,
+            "humanized tap y must stay inside Send bounds, got {:?}",
+            dispatch.resolved.point
         );
     }
 }

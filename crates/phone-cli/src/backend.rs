@@ -6077,7 +6077,10 @@ pub fn execute_engine_tap_with_humanize<B: InteractBackend>(
         Target::Coords(p) => format!("({}, {})", p.x, p.y),
         Target::Selector(sel) => format!("{} \"{}\"", sel.kind.as_str(), sel.value),
     };
-    let text = format!("ok: tapped {label}");
+    let mut text = format!("ok: tapped {label}");
+    if let Some(warn) = resolved.overlap_warning.as_deref() {
+        let _ = write!(text, "\nwarning: {warn}");
+    }
     let mut payload = json!({
         "action": "tap",
         "x": resolved.point.x,
@@ -6085,6 +6088,9 @@ pub fn execute_engine_tap_with_humanize<B: InteractBackend>(
         "ref": resolved.r#ref,
         "label": resolved.semantic_label,
     });
+    if let Some(warn) = resolved.overlap_warning.as_deref() {
+        payload["warning"] = json!(warn);
+    }
     if let Some((hold_ms, hold_applied)) = hold_info {
         payload["humanize"] = json!(true);
         if let Some(ms) = hold_ms {
@@ -6116,18 +6122,22 @@ pub fn execute_engine_long_tap<B: InteractBackend>(
         Target::Coords(p) => format!("({}, {})", p.x, p.y),
         Target::Selector(sel) => format!("{} \"{}\"", sel.kind.as_str(), sel.value),
     };
-    let text = format!("ok: long-tapped {label} ({}ms)", spec.duration_ms);
-    Ok(CommandOutput::ok(
-        text,
-        json!({
-            "action": "longTap",
-            "x": resolved.point.x,
-            "y": resolved.point.y,
-            "durationMs": spec.duration_ms,
-            "ref": resolved.r#ref,
-            "label": resolved.semantic_label,
-        }),
-    ))
+    let mut text = format!("ok: long-tapped {label} ({}ms)", spec.duration_ms);
+    if let Some(warn) = resolved.overlap_warning.as_deref() {
+        let _ = write!(text, "\nwarning: {warn}");
+    }
+    let mut payload = json!({
+        "action": "longTap",
+        "x": resolved.point.x,
+        "y": resolved.point.y,
+        "durationMs": spec.duration_ms,
+        "ref": resolved.r#ref,
+        "label": resolved.semantic_label,
+    });
+    if let Some(warn) = resolved.overlap_warning.as_deref() {
+        payload["warning"] = json!(warn);
+    }
+    Ok(CommandOutput::ok(text, payload))
 }
 
 /// Runs `type` (direct or targeted `fill`) on an [`InteractEngine`], optionally submitting with Enter.
@@ -6191,7 +6201,7 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     let mut target_ref: Option<String> = None;
     let mut target_label: Option<String> = None;
     let mut target_point: Option<Point> = None;
-    let mut warning: Option<&'static str> = None;
+    let warning: Option<String>;
 
     if let Some(target) = &spec.target {
         let dispatch = if humanize {
@@ -6208,8 +6218,9 @@ fn execute_engine_type_with_point<B: InteractBackend>(
         target_point = Some(resolved.point);
         target_ref = resolved.r#ref;
         target_label = resolved.semantic_label;
+        warning = resolved.overlap_warning;
     } else {
-        warning = unfocused_snapshot_warning(engine);
+        warning = unfocused_snapshot_warning(engine).map(ToString::to_string);
         if humanize {
             engine.type_text_humanized(&spec.text, spec.clear)
         } else {
@@ -6231,7 +6242,7 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     } else {
         "ok: typed text".to_string()
     };
-    if let Some(warn) = warning {
+    if let Some(warn) = warning.as_deref() {
         let _ = write!(text, "\nwarning: {warn}");
     }
 
@@ -6245,7 +6256,7 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     if humanize {
         payload["humanize"] = json!(true);
     }
-    if let Some(warn) = warning {
+    if let Some(warn) = warning.as_deref() {
         payload["warning"] = json!(warn);
     }
 
@@ -6718,8 +6729,8 @@ pub fn run_local_tap(global: &GlobalOptions, spec: &TapSpec) -> Result<CommandOu
                 out.json["x"].as_i64().and_then(|v| i32::try_from(v).ok()),
                 out.json["y"].as_i64().and_then(|v| i32::try_from(v).ok()),
             ) {
-                let label = out
-                    .text
+                let first_line = out.text.lines().next().unwrap_or("");
+                let label = first_line
                     .strip_prefix("ok: tapped ")
                     .map_or_else(|| format!("tap ({x}, {y})"), |rest| format!("tap {rest}"));
                 let event = LiveActionEvent::tap("cli", label, Point { x, y }, screen);
@@ -6748,7 +6759,8 @@ pub fn run_local_long_tap(
                 out.json["x"].as_i64().and_then(|v| i32::try_from(v).ok()),
                 out.json["y"].as_i64().and_then(|v| i32::try_from(v).ok()),
             ) {
-                let label = out.text.strip_prefix("ok: long-tapped ").map_or_else(
+                let first_line = out.text.lines().next().unwrap_or("");
+                let label = first_line.strip_prefix("ok: long-tapped ").map_or_else(
                     || format!("long-tap ({x}, {y})"),
                     |rest| format!("long-tap {rest}"),
                 );
