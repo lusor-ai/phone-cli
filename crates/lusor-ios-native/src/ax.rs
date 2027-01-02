@@ -86,6 +86,9 @@ impl Drop for AxLive {
 pub(crate) struct AxReader {
     live: Option<AxLive>,
     ask: Option<Ask>,
+    /// Last non-degraded decoded round. Reused when a mid-transition dump has
+    /// the degraded all-StaticText shape from issue #100.
+    last_healthy: Option<Vec<axstate::AxElem>>,
 }
 
 /// Timing and size measurements for one accessibility `/state` read.
@@ -283,6 +286,7 @@ impl AxReader {
     pub(crate) fn reset(&mut self) {
         self.live = None;
         self.ask = None;
+        self.last_healthy = None;
     }
 
     pub(crate) fn ask(&mut self) -> bool {
@@ -562,7 +566,16 @@ impl AxReader {
             .read_round(tcp, hs, ask, superseded, soft_deadline)
             .await?;
         let t1 = Instant::now();
-        let els = axstate::decode(&round.payloads);
+        let decoded = axstate::decode(&round.payloads);
+        let degraded = axstate::is_degraded(&decoded);
+        let (els, retained) = if degraded && let Some(prev) = self.last_healthy.as_ref() {
+            (prev.clone(), true)
+        } else {
+            if !degraded {
+                self.last_healthy = Some(decoded.clone());
+            }
+            (decoded, false)
+        };
         let r = axstate::render(&els);
         let (rounds, dropped) = self
             .live
@@ -597,6 +610,7 @@ impl AxReader {
             "payload_bytes": timing.payload_bytes,
             "rounds_seen": timing.rounds_seen,
             "rounds_dropped_at_cap": timing.rounds_dropped,
+            "retained_previous_snapshot": retained,
             "both": both,
             "retries": { "resent": timing.resent, "reopened": timing.reopened },
             "timing": {
