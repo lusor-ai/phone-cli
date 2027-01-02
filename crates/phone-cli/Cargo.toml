@@ -26,7 +26,7 @@ lusor-format.workspace = true
 lusor-ios-native = { path = "../lusor-ios-native" }
 nusb = { version = "0.2", features = ["tokio"] }
 plist = "1.8"
-rsa = { version = "0.9", features = ["sha1", "sha2", "pem"] }
+rsa = { version = "0.10", features = ["sha1", "sha2", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rustls-pki-types = "1"
 serde.workspace = true
