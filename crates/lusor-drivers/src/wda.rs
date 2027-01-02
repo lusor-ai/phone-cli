@@ -674,6 +674,8 @@ pub fn parse_wda_a11y_tree(tree: &str) -> Vec<InteractElement> {
             selected: parsed.selected.then_some(true),
             disabled: parsed.disabled.then_some(true),
             focused: parsed.focused.then_some(true),
+            password: None,
+            hint: None,
             clickable: false,
         });
     }

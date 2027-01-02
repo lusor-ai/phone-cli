@@ -7221,6 +7221,8 @@ mod tests {
                     selected: None,
                     disabled: Some(false),
                     focused: Some(true),
+                    password: None,
+                    hint: None,
                     clickable: true,
                 }],
                 formatted: None,

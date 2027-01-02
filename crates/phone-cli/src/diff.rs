@@ -590,6 +590,8 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: true,
         }
     }

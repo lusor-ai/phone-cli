@@ -1498,6 +1498,12 @@ mod tests {
         assert_eq!(nodes[0].text, None);
         assert_eq!(nodes[0].content_desc, None);
         assert_eq!(nodes[0].flags.password, Some(true));
+
+        let el = crate::interact::InteractElement::from_structured_node(&nodes[0]);
+        assert_eq!(el.text, None);
+        assert_eq!(el.desc, None);
+        assert_eq!(el.password, Some(true));
+        assert_eq!(el.hint, None);
     }
 
     fn window_xml(attrs: &str, package: &str, text: &str) -> String {

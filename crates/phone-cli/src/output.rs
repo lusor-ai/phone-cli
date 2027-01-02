@@ -442,6 +442,7 @@ pub fn is_element_interactive(el: &InteractElement) -> bool {
     el.checked == Some(true)
         || el.selected == Some(true)
         || el.focused == Some(true)
+        || el.password == Some(true)
         || el.range.is_some()
 }
 
@@ -932,13 +933,27 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
 
         out.push('\n');
         let _ = write!(out, "[{ref_label}] {role}");
-        if let Some(text) = label {
-            let escaped = escape_inline(&text);
+        if let Some(text) = &label {
+            let escaped = escape_inline(text);
             let _ = write!(out, " \"{escaped}\"");
         }
-        if let Some(desc) = distinct_compact_desc(el) {
+        let distinct_desc = distinct_compact_desc(el);
+        if let Some(desc) = distinct_desc {
             let escaped = escape_inline(desc);
             let _ = write!(out, " desc=\"{escaped}\"");
+        }
+        if let Some(hint) = el
+            .hint
+            .as_deref()
+            .map(trim_js_whitespace)
+            .filter(|s| !s.is_empty())
+        {
+            let dup_of_label = label.as_deref().is_some_and(|l| labels_equivalent(l, hint));
+            let dup_of_desc = distinct_desc.is_some_and(|d| labels_equivalent(d, hint));
+            if !dup_of_label && !dup_of_desc {
+                let escaped = escape_inline(hint);
+                let _ = write!(out, " hint=\"{escaped}\"");
+            }
         }
         if let Some(val) = &el.value {
             let trimmed = trim_js_whitespace(val);
@@ -946,6 +961,9 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
                 let escaped = escape_inline(trimmed);
                 let _ = write!(out, " value=\"{escaped}\"");
             }
+        }
+        if el.password == Some(true) && role != "password" {
+            out.push_str(" password");
         }
         if el.checked == Some(true) {
             out.push_str(" checked");
@@ -1060,7 +1078,8 @@ fn append_markdown_element(
     let has_state = el.checked == Some(true)
         || el.selected == Some(true)
         || el.disabled == Some(true)
-        || el.focused == Some(true);
+        || el.focused == Some(true)
+        || el.password == Some(true);
 
     if !interactive && text.is_none() && desc.is_none() && val.is_none() && !has_state {
         return false;
@@ -1124,11 +1143,26 @@ fn append_markdown_element(
     if let Some(extra_desc) = secondary_desc {
         let _ = write!(out, " ({})", escape_markdown_inline(extra_desc));
     }
+    if let Some(hint) = el
+        .hint
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty())
+    {
+        let dup_of_primary = primary_label.is_some_and(|l| labels_equivalent(l, hint));
+        let dup_of_desc = secondary_desc.is_some_and(|d| labels_equivalent(d, hint));
+        if !dup_of_primary && !dup_of_desc {
+            let _ = write!(out, " (hint: {})", escape_markdown_inline(hint));
+        }
+    }
     if let Some(v) = val {
         let dup_of_label = primary_label.is_some_and(|lbl| lbl.eq_ignore_ascii_case(v));
         if !dup_of_label {
             let _ = write!(out, " = \"{}\"", escape_inline(v));
         }
+    }
+    if el.password == Some(true) && role != "password" {
+        out.push_str(" `[password]`");
     }
     if el.checked == Some(true) {
         out.push_str(" `[checked]`");
@@ -1232,6 +1266,17 @@ fn element_to_json(el: &InteractElement, idx: usize, occluded_by: Option<&str>) 
     }
     if let Some(v) = &el.value {
         obj.insert("value".to_string(), json!(v));
+    }
+    if let Some(hint) = el
+        .hint
+        .as_deref()
+        .map(trim_js_whitespace)
+        .filter(|s| !s.is_empty())
+    {
+        obj.insert("hint".to_string(), json!(hint));
+    }
+    if el.password == Some(true) {
+        obj.insert("password".to_string(), json!(true));
     }
     if let Some(c) = el.checked {
         obj.insert("checked".to_string(), json!(c));
@@ -1379,6 +1424,8 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable,
         }
     }
@@ -2248,6 +2295,8 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: false,
         });
         for (idx, el) in elements.iter_mut().enumerate() {
@@ -2309,6 +2358,8 @@ mod tests {
                 id: None,
                 value: None,
                 frame,
+                password: None,
+                hint: None,
                 clickable: false,
                 checked: None,
                 disabled: None,
@@ -2520,6 +2571,8 @@ mod tests {
             id: id.map(str::to_string),
             value: None,
             frame: [0, 0, 100, 40],
+            password: None,
+            hint: None,
             clickable: false,
             checked: None,
             disabled,
@@ -2578,6 +2631,8 @@ mod tests {
             id: id.map(str::to_string),
             value: None,
             frame,
+            password: None,
+            hint: None,
             clickable: false,
             checked: None,
             disabled: None,
@@ -2824,5 +2879,160 @@ mod tests {
         assert!(compact.contains("[e2] view selected"), "{compact}");
         assert!(!compact.contains("First"), "{compact}");
         assert!(!compact.contains("Second"), "{compact}");
+    }
+
+    #[test]
+    fn android_snapshot_includes_password_flag_and_hint() {
+        let mut email_empty = make_drive_el(
+            "e15",
+            "android.widget.EditText",
+            Some("Email"),
+            None,
+            None,
+            [37, 603, 1006, 169],
+            false,
+        );
+        email_empty.hint = Some("Email".to_string());
+
+        let mut last_name_filled = make_drive_el(
+            "e16",
+            "android.widget.EditText",
+            Some("Ada"),
+            None,
+            None,
+            [37, 700, 1006, 120],
+            false,
+        );
+        last_name_filled.hint = Some("Last name".to_string());
+
+        let mut password_bare = make_drive_el(
+            "e19",
+            "android.widget.EditText",
+            None,
+            None,
+            None,
+            [37, 825, 1006, 169],
+            false,
+        );
+        password_bare.password = Some(true);
+
+        let mut password_with_hint = make_drive_el(
+            "e20",
+            "android.widget.EditText",
+            Some(""),
+            None,
+            None,
+            [37, 1020, 1006, 169],
+            false,
+        );
+        password_with_hint.password = Some(true);
+        password_with_hint.hint = Some("Password".to_string());
+
+        let mut ios_secure = make_drive_el(
+            "e21",
+            "XCUIElementTypeSecureTextField",
+            None,
+            None,
+            None,
+            [20, 400, 350, 44],
+            false,
+        );
+        ios_secure.password = Some(true);
+
+        let mut ws_hint = make_drive_el(
+            "e22",
+            "android.widget.EditText",
+            Some("Bio"),
+            Some("About you"),
+            None,
+            [37, 1200, 1006, 120],
+            false,
+        );
+        ws_hint.hint = Some("   ".to_string());
+
+        let mut desc_dup_hint = make_drive_el(
+            "e23",
+            "android.widget.EditText",
+            Some("Ada"),
+            Some("First name"),
+            None,
+            [37, 1340, 1006, 120],
+            false,
+        );
+        desc_dup_hint.hint = Some("First name".to_string());
+
+        let screen = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.example.login".to_string()),
+            elements: vec![
+                email_empty,
+                last_name_filled,
+                password_bare,
+                password_with_hint,
+                ios_secure,
+                ws_hint,
+                desc_dup_hint,
+            ],
+            formatted: None,
+        };
+
+        let json = snapshot_to_json(&screen, true);
+        let elems = json["elements"].as_array().expect("elements array");
+        assert_eq!(elems.len(), 7);
+        assert_eq!(elems[0]["hint"], "Email");
+        assert!(elems[0].get("password").is_none());
+        assert_eq!(elems[1]["hint"], "Last name");
+        assert_eq!(elems[1]["text"], "Ada");
+        assert_eq!(elems[2]["password"], true);
+        assert!(elems[2].get("hint").is_none());
+        assert_eq!(elems[3]["password"], true);
+        assert_eq!(elems[3]["hint"], "Password");
+        assert_eq!(elems[4]["role"], "password");
+        assert_eq!(elems[4]["password"], true);
+        assert!(elems[5].get("hint").is_none());
+        assert_eq!(elems[6]["hint"], "First name");
+
+        let compact = format_snapshot_compact(&screen, true);
+        assert!(compact.contains("[e15] input \"Email\"\n"), "{compact}");
+        assert!(
+            compact.contains("[e16] input \"Ada\" hint=\"Last name\""),
+            "{compact}"
+        );
+        assert!(compact.contains("[e19] input password\n"), "{compact}");
+        assert!(
+            compact.contains("[e20] input hint=\"Password\" password"),
+            "{compact}"
+        );
+        assert!(compact.contains("[e21] password"), "{compact}");
+        assert!(!compact.contains("[e21] password password"), "{compact}");
+        assert!(
+            !compact.contains("e22] input \"Bio\" desc=\"About you\" hint="),
+            "{compact}"
+        );
+        assert!(
+            compact.contains("[e23] input \"Ada\" desc=\"First name\""),
+            "{compact}"
+        );
+        assert!(!compact.contains("hint=\"First name\""), "{compact}");
+
+        let markdown = format_snapshot_markdown(&screen, true);
+        assert!(
+            markdown.contains("- **[e19]** `input` `[password]`"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("- **[e20]** `input` (hint: Password) `[password]`"),
+            "{markdown}"
+        );
+        assert!(
+            markdown.contains("- **[e16]** `input` Ada (hint: Last name)"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("`password` `[password]`"), "{markdown}");
+        assert!(
+            !markdown.contains("e23]** `input` Ada (First name) (hint:"),
+            "{markdown}"
+        );
     }
 }

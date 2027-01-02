@@ -99,6 +99,8 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -114,6 +116,8 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -129,6 +133,8 @@ impl MockBackend {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 },
             ],
@@ -826,6 +832,8 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
         selected: Some(false),
         disabled: None,
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     }];
     let mut chrome_engine = InteractEngine::new(chrome_backend);
@@ -874,6 +882,8 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
         selected: None,
         disabled: Some(true),
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     });
     let mut ime_node_engine = InteractEngine::new(ime_node_backend);
@@ -1037,6 +1047,8 @@ fn mock_scroll_element(frame: Frame, class: &str, text: Option<&str>) -> Interac
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     }
 }
@@ -1465,6 +1477,8 @@ fn last_observed_survives_an_action_and_records_the_action() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: true,
         }],
         formatted: None,
@@ -1941,6 +1955,8 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
     let button = InteractElement {
@@ -1956,6 +1972,8 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
     let selected_text = InteractElement {
@@ -1971,6 +1989,8 @@ fn interactive_filter_ignores_false_android_checked_selected_flags() {
         selected: Some(true),
         disabled: Some(false),
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
     assert!(!crate::output::is_element_interactive(&layout));
@@ -3018,6 +3038,8 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
     let inert_text_view = InteractElement {
@@ -3033,6 +3055,8 @@ fn snapshot_interactive_filter_keeps_clickable_textviews_and_drops_inert_wrapper
         selected: Some(false),
         disabled: Some(false),
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
     assert!(crate::output::is_element_interactive(&ios_text_view));
@@ -4095,6 +4119,8 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4110,6 +4136,8 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4125,6 +4153,8 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4140,6 +4170,8 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -4155,6 +4187,8 @@ fn formats_snapshot_markdown_cleanly_with_dedup_badges_and_read_parity() {
                 selected: Some(true),
                 disabled: Some(true),
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
         ],
@@ -5302,6 +5336,8 @@ fn map_record_live_polling_infers_transitions_and_flushes_atomically() {
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
 
@@ -5422,6 +5458,8 @@ fn walk_bfs_denylist_dry_run_and_checkpoint_resume() {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             };
             match screen {
@@ -6192,6 +6230,8 @@ fn walk_replay_aborts_on_wrong_screen_wrong_app_denylist_or_switch_control() {
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
 
@@ -7069,6 +7109,8 @@ impl MockLiveDevice {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             }],
             actions_log: Arc::clone(&log),
@@ -7940,6 +7982,8 @@ fn make_record_screen(
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     }];
     elements.extend(extra);
@@ -8112,6 +8156,8 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
     let btn_shop = InteractElement {
@@ -8127,6 +8173,8 @@ fn record_mock_device_writes_steps_pngs_hashes_change_detection_and_unix_modes()
         selected: None,
         disabled: None,
         focused: None,
+        password: None,
+        hint: None,
         clickable: false,
     };
 
@@ -8519,6 +8567,8 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -8534,6 +8584,8 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -8549,6 +8601,8 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
             InteractElement {
@@ -8564,6 +8618,8 @@ fn record_sanitize_scrubs_pii_secrets_ssns_and_password_fields_before_writing() 
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             },
         ],
@@ -9250,6 +9306,8 @@ fn record_sanitize_redacts_quoted_password_values_and_json_keys() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: false,
         }],
     );
@@ -9462,6 +9520,8 @@ fn record_sanitize_redacts_multiline_json_quoted_passwords() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: false,
         }],
     );
@@ -9508,6 +9568,96 @@ fn record_sanitize_redacts_multiline_json_quoted_passwords() {
     assert!(
         raw_steps.contains("[redacted-password]"),
         "steps.json should contain redacted placeholder: {raw_steps}"
+    );
+}
+
+#[test]
+fn record_sanitize_redacts_password_flag_and_hint_secrets() {
+    use crate::record::{execute_record, RecordRunConfig, ToolResolution};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out_dir = tmp.path().join("sanitized-password-flag-hint");
+    let screen = make_record_screen(
+        "com.example.login",
+        "Login",
+        1080,
+        2400,
+        vec![InteractElement {
+            r#ref: Some("e1".to_string()),
+            frame: [37, 825, 1006, 169],
+            text: Some("TopSecret99!".to_string()),
+            desc: None,
+            id: Some("com.example:id/field_two".to_string()),
+            class: "android.widget.EditText".to_string(),
+            value: Some("TopSecretValue!".to_string()),
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            password: Some(true),
+            hint: Some("e.g. alice@example.com".to_string()),
+            clickable: true,
+        }],
+    );
+    let mut device = MockRecordDevice::new(
+        Platform::Android,
+        "emulator-5554",
+        "adb",
+        vec![MockRecordFrame {
+            screen,
+            png: sample_png_bytes(1),
+        }],
+    );
+    let outcome = execute_record(
+        &mut device,
+        &RecordRunConfig {
+            out_dir,
+            max_steps: 1,
+            interval_ms: 1000,
+            sleep_interval: Some(std::time::Duration::ZERO),
+            duration_s: None,
+            video: false,
+            audio: false,
+            audio_device: None,
+            sanitize: true,
+            script: true,
+            ffmpeg_tool: ToolResolution::Unavailable,
+            adb_tool: ToolResolution::Unavailable,
+        },
+    )
+    .expect("execute_record");
+
+    let raw_steps = std::fs::read_to_string(&outcome.manifest_path).expect("read steps.json");
+    let raw_script = std::fs::read_to_string(
+        outcome
+            .manifest_path
+            .parent()
+            .expect("dir")
+            .join("replay.sh"),
+    )
+    .expect("read replay.sh");
+    for forbidden in ["TopSecret99!", "TopSecretValue!", "alice@example.com"] {
+        assert!(
+            !raw_steps.contains(forbidden),
+            "steps.json leaked {forbidden}: {raw_steps}"
+        );
+        assert!(
+            !raw_script.contains(forbidden),
+            "replay.sh leaked {forbidden}: {raw_script}"
+        );
+    }
+    assert!(
+        raw_steps.contains(r#""label": "[redacted-password]""#),
+        "{raw_steps}"
+    );
+    assert!(
+        raw_steps.contains(r#""text": "[redacted-password]""#),
+        "{raw_steps}"
+    );
+    assert!(
+        raw_steps.contains(r#""value": "[redacted-password]""#),
+        "{raw_steps}"
     );
 }
 
@@ -12961,6 +13111,8 @@ fn snapshot_screenshot_attachment_png_dimensions_and_mcp_image_content() {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: false,
         }],
         formatted: None,
@@ -18335,6 +18487,8 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -18350,6 +18504,8 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: Some(true),
+                        password: None,
+                        hint: None,
                         clickable: false,
                     },
                 ],
@@ -18891,6 +19047,8 @@ mod daemon_and_android_dex_tests {
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             };
             self.inner.screen_reads.fetch_add(1, Ordering::SeqCst);
@@ -19498,6 +19656,8 @@ mod daemon_and_android_dex_tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 }],
                 formatted: None,
@@ -20666,6 +20826,8 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -20681,6 +20843,8 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -20696,6 +20860,8 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        hint: None,
                         clickable: true,
                     },
                     InteractElement {
@@ -20711,6 +20877,8 @@ mod daemon_and_android_dex_tests {
                         selected: Some(false),
                         disabled: None,
                         focused: None,
+                        password: None,
+                        hint: None,
                         clickable: true,
                     },
                 ],
@@ -20742,6 +20910,8 @@ mod daemon_and_android_dex_tests {
                         selected: None,
                         disabled: None,
                         focused: None,
+                        password: None,
+                        hint: None,
                         clickable: false,
                     },
                     InteractElement {
@@ -20757,6 +20927,8 @@ mod daemon_and_android_dex_tests {
                         selected: Some(false),
                         disabled: None,
                         focused: None,
+                        password: None,
+                        hint: None,
                         clickable: true,
                     },
                 ],
@@ -22160,6 +22332,8 @@ mod vision_hybrid_tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: false,
         };
         let raw_ax = RawScreen {
@@ -22360,6 +22534,8 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -22375,6 +22551,8 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 },
             ],
@@ -22543,6 +22721,8 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             }],
             formatted: None,
@@ -23067,6 +23247,8 @@ level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theigh
                 selected: None,
                 disabled: None,
                 focused: None,
+                password: None,
+                hint: None,
                 clickable: false,
             }],
             formatted: None,
@@ -23707,6 +23889,8 @@ fn daemon_endpoint_change_invalidates_persisted_snapshot_and_bounds_resolver_tim
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 }],
                 formatted: None,
@@ -24488,6 +24672,8 @@ fn daemon_discovered_wda_endpoint_change_invalidates_refs_and_reopens_actor() {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: false,
                 }],
                 formatted: None,

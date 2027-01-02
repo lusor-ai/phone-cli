@@ -77,6 +77,12 @@ pub struct InteractElement {
     /// Focused state when reported (for example Android `focused="true"` or iOS focus trait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused: Option<bool>,
+    /// Password field state when reported (for example Android `password="true"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<bool>,
+    /// Placeholder or hint text when reported separately on an input field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// Clickable state when reported (for example Android `clickable="true"`).
     /// Skipped during serialization so the public element JSON schema stays unchanged.
     #[serde(skip)]
@@ -102,6 +108,8 @@ impl InteractElement {
             selected: node.flags.selected,
             disabled: (!node.flags.enabled).then_some(true),
             focused: node.flags.focused.then_some(true),
+            password: node.flags.password,
+            hint: node.hint.clone(),
             clickable: node.flags.clickable,
         }
     }
@@ -3321,6 +3329,8 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
+            hint: None,
             clickable: false,
         }
     }
@@ -5449,6 +5459,8 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
+                    hint: None,
                     clickable: true,
                 }],
                 formatted: None,

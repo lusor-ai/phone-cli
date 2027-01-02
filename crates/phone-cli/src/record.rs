@@ -1559,6 +1559,9 @@ fn contains_sensitive_field_keyword(raw: &str) -> bool {
 }
 
 fn is_password_element(el: &InteractElement) -> bool {
+    if el.password == Some(true) {
+        return true;
+    }
     let role = short_role(&el.class);
     if role == "password" {
         return true;
@@ -1609,11 +1612,13 @@ fn sanitize_snapshot(screen: &SnapshotScreen) -> SnapshotScreen {
             }
             el.desc = sanitize_opt_string(el.desc.as_deref());
             el.id = sanitize_opt_string(el.id.as_deref());
+            el.hint = sanitize_opt_string(el.hint.as_deref());
         } else {
             el.text = sanitize_opt_string(el.text.as_deref());
             el.desc = sanitize_opt_string(el.desc.as_deref());
             el.id = sanitize_opt_string(el.id.as_deref());
             el.value = sanitize_opt_string(el.value.as_deref());
+            el.hint = sanitize_opt_string(el.hint.as_deref());
         }
     }
 

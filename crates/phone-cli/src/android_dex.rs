@@ -2007,22 +2007,41 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
                     .and_then(Value::as_bool)
             })
             .filter(|&v| v);
-        // The helper reports the placeholder of an empty field in `hint`. `uiautomator dump`
-        // reports it as the text, so use it the same way.
-        let placeholder = node_obj
+        let raw_hint = node_obj
             .get("hint")
             .and_then(Value::as_str)
-            .filter(|hint| password_flag.is_none() && !hint.is_empty());
-        let text = node_obj
-            .get("text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty() || placeholder.is_none())
-            .or(placeholder)
-            .map(ToString::to_string);
-        let content_desc = node_obj
-            .get("content_desc")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
+            .map(str::trim)
+            .filter(|hint| !hint.is_empty());
+        // The helper reports the placeholder of an empty field in `hint`. `uiautomator dump`
+        // reports it as the text, so use it the same way on non-password fields.
+        let placeholder = raw_hint.filter(|_| password_flag.is_none());
+        let text = if password_flag.is_some() {
+            node_obj
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|t| t.is_empty())
+                .map(ToString::to_string)
+        } else {
+            node_obj
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty() || placeholder.is_none())
+                .or(placeholder)
+                .map(ToString::to_string)
+        };
+        let hint = raw_hint.map(ToString::to_string);
+        let content_desc = if password_flag.is_some() {
+            node_obj
+                .get("content_desc")
+                .and_then(Value::as_str)
+                .filter(|d| d.is_empty())
+                .map(ToString::to_string)
+        } else {
+            node_obj
+                .get("content_desc")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        };
         let bounds = node_obj
             .get("bounds")
             .and_then(Value::as_object)
@@ -2102,6 +2121,7 @@ pub fn parse_dex_capture_to_raw_screen(capture: &Value) -> Result<RawScreen, And
             resource_id,
             text,
             content_desc,
+            hint,
             bounds,
             depth,
             visibility_pct,
@@ -2479,13 +2499,48 @@ mod tests {
                 field(Value::Null, "Phone", false),
                 field(json!("typed"), "Last name", false),
                 field(json!(""), "Password", true),
+                {
+                    "class_name": "android.widget.EditText",
+                    "text": "s3cret",
+                    "content_desc": "PIN",
+                    "hint": "Enter PIN",
+                    "password": true,
+                    "bounds": { "left": 48, "top": 600, "right": 1032, "bottom": 720 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "focusable": true, "enabled": true }
+                },
+                field(json!(""), "   ", false),
             ]
         }))
         .expect("capture");
         let texts: Vec<Option<&str>> = screen.elements.iter().map(|e| e.text.as_deref()).collect();
         assert_eq!(
             texts,
-            [Some("Email"), Some("Phone"), Some("typed"), Some("")]
+            [
+                Some("Email"),
+                Some("Phone"),
+                Some("typed"),
+                Some(""),
+                None,
+                Some(""),
+            ]
+        );
+        let descs: Vec<Option<&str>> = screen.elements.iter().map(|e| e.desc.as_deref()).collect();
+        assert_eq!(descs[4], None);
+        let passwords: Vec<Option<bool>> = screen.elements.iter().map(|e| e.password).collect();
+        assert_eq!(passwords, [None, None, None, Some(true), Some(true), None]);
+        let hints: Vec<Option<&str>> = screen.elements.iter().map(|e| e.hint.as_deref()).collect();
+        assert_eq!(
+            hints,
+            [
+                Some("Email"),
+                Some("Phone"),
+                Some("Last name"),
+                Some("Password"),
+                Some("Enter PIN"),
+                None,
+            ]
         );
     }
 
