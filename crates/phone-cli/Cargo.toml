@@ -31,7 +31,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rustls-pki-types = "1"
 serde.workspace = true
 serde_json.workspace = true
-sha1 = "0.10"
+sha1 = "0.11"
 sha2 = "0.10"
 thiserror.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "net", "io-util", "sync"] }
