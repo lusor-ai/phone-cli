@@ -893,6 +893,113 @@ fn untargeted_type_omits_warning_on_chrome_only_ime_only_or_ime_present_snapshot
 }
 
 #[test]
+fn android_tap_under_navigation_bar_emits_warning_in_text_and_json() {
+    let mut backend = MockBackend::sample_android();
+    backend.screen_elements = vec![
+        InteractElement {
+            r#ref: None,
+            frame: [582, 2328, 470, 90],
+            text: Some("Show 10,000+ results".to_string()),
+            desc: Some("Show 10,000+ results".to_string()),
+            id: None,
+            class: "android.view.View".to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            clickable: true,
+        },
+        InteractElement {
+            r#ref: None,
+            frame: [120, 400, 300, 90],
+            text: Some("Clear filters".to_string()),
+            desc: None,
+            id: None,
+            class: "android.widget.Button".to_string(),
+            value: None,
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: None,
+            clickable: true,
+        },
+        InteractElement {
+            r#ref: None,
+            frame: [0, 2337, 1080, 63],
+            text: None,
+            desc: None,
+            id: Some("android:id/navigationBarBackground".to_string()),
+            class: "android.view.View".to_string(),
+            value: None,
+            range: None,
+            checked: Some(false),
+            selected: Some(false),
+            disabled: None,
+            focused: None,
+            clickable: false,
+        },
+    ];
+
+    let mut engine = InteractEngine::new(backend);
+
+    // Selector tap on button whose center (817, 2373) sits inside navigationBarBackground
+    let sel_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Selector(Selector::text("Show 10,000+ results")),
+        },
+    )
+    .expect("selector tap under nav bar succeeds with warning");
+    assert!(sel_out
+        .text
+        .starts_with("ok: tapped text \"Show 10,000+ results\"\nwarning: tap point (817, 2373) falls inside the Android navigation bar ([0, 2337, 1080, 63])"));
+    assert!(sel_out.json["warning"]
+        .as_str()
+        .is_some_and(|w| w.contains("Android navigation bar")));
+
+    // Snapshot ref tap also warns
+    let snap = execute_engine_snapshot(&mut engine, false).expect("snap");
+    let seq = snap.json["seq"].as_u64().expect("seq");
+    let ref_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(seq),
+            },
+        },
+    )
+    .expect("ref tap under nav bar succeeds with warning");
+    assert!(ref_out.text.contains("\nwarning: tap point (817, 2373)"));
+    assert!(ref_out.json.get("warning").is_some());
+
+    // Normal visible button above nav bar emits no warning
+    let ok_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Selector(Selector::text("Clear filters")),
+        },
+    )
+    .expect("normal tap");
+    assert_eq!(ok_out.text, "ok: tapped text \"Clear filters\"");
+    assert!(ok_out.json.get("warning").is_none());
+
+    // Raw coordinates inside nav bar emit no warning
+    let coord_out = execute_engine_tap(
+        &mut engine,
+        &TapSpec {
+            target: Target::Coords(Point { x: 817, y: 2373 }),
+        },
+    )
+    .expect("coord tap");
+    assert_eq!(coord_out.text, "ok: tapped (817, 2373)");
+    assert!(coord_out.json.get("warning").is_none());
+}
+
+#[test]
 fn engine_swipe_scroll_press_and_open_dispatch_correctly() {
     let mut engine = InteractEngine::new(MockBackend::sample_android());
     let _ = execute_engine_snapshot(&mut engine, false).expect("snap");

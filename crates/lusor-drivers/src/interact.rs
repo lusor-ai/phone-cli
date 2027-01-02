@@ -999,6 +999,10 @@ pub struct ResolvedTarget {
     pub r#ref: Option<String>,
     /// Semantic label of the matched element, never raw `eN`.
     pub semantic_label: Option<String>,
+    /// Android system navigation-bar frame covering `point`, when an element-targeted tap
+    /// resolves to a coordinate inside `android:id/navigationBarBackground` or
+    /// `com.android.systemui:id/navigation_bar_frame`.
+    pub nav_bar_frame: Option<Frame>,
 }
 
 /// How [`InteractEngine::fill`] dispatched the fill action.
@@ -1666,6 +1670,84 @@ fn frames_intersect(a: Frame, b: Frame) -> bool {
     let bx2 = bx1 + i64::from(bw);
     let by2 = by1 + i64::from(bh);
     ax1 < bx2 && bx1 < ax2 && ay1 < by2 && by1 < ay2
+}
+
+fn is_android_navigation_bar_id(id: Option<&str>) -> bool {
+    matches!(
+        id,
+        Some("android:id/navigationBarBackground" | "com.android.systemui:id/navigation_bar_frame")
+    )
+}
+
+fn is_valid_android_nav_bar_frame(frame: Frame, screen_size: Option<ScreenSize>) -> bool {
+    let [left_i32, top_i32, width_i32, height_i32] = frame;
+    if width_i32 <= 0 || height_i32 <= 0 {
+        return false;
+    }
+    let Some(size) = screen_size.filter(|s| s.width > 0 && s.height > 0) else {
+        return true;
+    };
+    let left = i64::from(left_i32);
+    let top = i64::from(top_i32);
+    let width = i64::from(width_i32);
+    let height = i64::from(height_i32);
+    let screen_w = i64::from(size.width);
+    let screen_h = i64::from(size.height);
+    let bottom_bar = height * 4 <= screen_h && top + height >= screen_h - 4;
+    let side_bar = width * 4 <= screen_w && (left <= 4 || left + width >= screen_w - 4);
+    bottom_bar || side_bar
+}
+
+fn point_in_frame(point: Point, frame: Frame) -> bool {
+    let [fx, fy, fw, fh] = frame;
+    if fw <= 0 || fh <= 0 {
+        return false;
+    }
+    let px = i64::from(point.x);
+    let py = i64::from(point.y);
+    let x1 = i64::from(fx);
+    let y1 = i64::from(fy);
+    px >= x1 && px < x1 + i64::from(fw) && py >= y1 && py < y1 + i64::from(fh)
+}
+
+fn android_nav_bar_frames(
+    platform: Platform,
+    elements: &[InteractElement],
+    target_element: Option<&InteractElement>,
+    screen_size: Option<ScreenSize>,
+) -> Vec<Frame> {
+    if platform != Platform::Android {
+        return Vec::new();
+    }
+    let Some(target) = target_element else {
+        return Vec::new();
+    };
+    if is_android_system_bar_id(target.id.as_deref()) {
+        return Vec::new();
+    }
+    elements
+        .iter()
+        .filter(|el| {
+            is_android_navigation_bar_id(el.id.as_deref())
+                && is_valid_android_nav_bar_frame(el.frame, screen_size)
+        })
+        .map(|el| el.frame)
+        .collect()
+}
+
+/// Returns the Android system navigation-bar frame from `elements` when `point` falls inside
+/// that bar and the targeted element is not itself a system bar node.
+#[must_use]
+pub fn android_nav_bar_covering_point(
+    platform: Platform,
+    elements: &[InteractElement],
+    point: Point,
+    target_element: Option<&InteractElement>,
+    screen_size: Option<ScreenSize>,
+) -> Option<Frame> {
+    android_nav_bar_frames(platform, elements, target_element, screen_size)
+        .into_iter()
+        .find(|frame| point_in_frame(point, *frame))
 }
 
 fn is_android_system_bar_id(id: Option<&str>) -> bool {
@@ -2635,6 +2717,7 @@ impl<B: InteractBackend> InteractEngine<B> {
                     element: None,
                     r#ref: None,
                     semantic_label: None,
+                    nav_bar_frame: None,
                 })
             }
             Target::Ref { r#ref, seq } => self.resolve_ref(r#ref, *seq),
@@ -2739,11 +2822,19 @@ impl<B: InteractBackend> InteractEngine<B> {
         };
 
         let semantic_label = element.semantic_label();
+        let nav_bar_frame = android_nav_bar_covering_point(
+            self.backend.platform(),
+            &snap.elements,
+            point,
+            Some(element),
+            snap.size,
+        );
         Ok(ResolvedTarget {
             point,
             r#ref: Some(parsed.canonical_ref),
             semantic_label,
             element: Some(element.clone()),
+            nav_bar_frame,
         })
     }
 
@@ -2820,11 +2911,19 @@ impl<B: InteractBackend> InteractEngine<B> {
             )));
         };
 
+        let nav_bar_frame = android_nav_bar_covering_point(
+            self.backend.platform(),
+            &screen.elements,
+            point,
+            Some(picked),
+            screen.size,
+        );
         Ok(ResolvedTarget {
             point,
             r#ref: picked.r#ref.clone(),
             semantic_label: picked.semantic_label(),
             element: Some(picked.clone()),
+            nav_bar_frame,
         })
     }
 
@@ -2859,6 +2958,14 @@ impl<B: InteractBackend> InteractEngine<B> {
     ) -> Result<HumanizedTapDispatch, InteractError> {
         let mut resolved = self.resolve_target_for(target, SelectorIntent::Tap)?;
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
+        let nav_bars = self.active_snapshot.as_ref().map_or_else(Vec::new, |snap| {
+            android_nav_bar_frames(
+                self.backend.platform(),
+                &snap.elements,
+                resolved.element.as_ref(),
+                snap.size,
+            )
+        });
         let frame = resolved.element.as_ref().map(|e| e.frame);
         self.invalidate();
         let outcome = self
@@ -2866,6 +2973,9 @@ impl<B: InteractBackend> InteractEngine<B> {
             .tap_humanized(resolved.point, frame, screen)
             .map_err(InteractError::Driver)?;
         resolved.point = outcome.point;
+        resolved.nav_bar_frame = nav_bars
+            .into_iter()
+            .find(|bar| point_in_frame(resolved.point, *bar));
         Ok(HumanizedTapDispatch {
             resolved,
             hold_ms: outcome.hold_ms,
@@ -7553,5 +7663,232 @@ mod tests {
             not_found_msg(desc_missing_err),
             "selector desc=\"Missing\" was not found on the screen"
         );
+    }
+
+    #[test]
+    fn android_nav_bar_covering_point_detects_issue_153_and_respects_boundaries() {
+        let nav_bar = sample_el(
+            "",
+            None,
+            Some("android:id/navigationBarBackground"),
+            "android.view.View",
+            [0, 2337, 1080, 63],
+        );
+        let mut hidden_btn = sample_el(
+            "Show 10,000+ results",
+            Some("Show 10,000+ results"),
+            None,
+            "android.view.View",
+            [582, 2328, 470, 90],
+        );
+        hidden_btn.clickable = true;
+        let mut visible_tab = sample_el(
+            "Home",
+            None,
+            None,
+            "android.widget.Button",
+            [0, 2240, 1080, 140],
+        );
+        visible_tab.clickable = true;
+
+        let elements = vec![hidden_btn.clone(), visible_tab.clone(), nav_bar];
+        let screen = Some(ScreenSize::new(1080, 2400));
+        let expected = Some([0, 2337, 1080, 63]);
+
+        // Issue #153 exact button center (817, 2373) inside nav bar [0, 2337, 1080, 63]
+        assert_eq!(
+            android_nav_bar_covering_point(
+                Platform::Android,
+                &elements,
+                Point { x: 817, y: 2373 },
+                Some(&hidden_btn),
+                screen,
+            ),
+            expected
+        );
+        // Normal bottom tab center (540, 2310) sits above gesture nav bar y=2337
+        assert_eq!(
+            android_nav_bar_covering_point(
+                Platform::Android,
+                &elements,
+                Point { x: 540, y: 2310 },
+                Some(&visible_tab),
+                screen,
+            ),
+            None
+        );
+        // Boundary pixels: 2336 (outside), 2337 (top edge inside), 2399 (inside), 2400 (exclusive)
+        for (y, want) in [
+            (2336, None),
+            (2337, expected),
+            (2399, expected),
+            (2400, None),
+        ] {
+            assert_eq!(
+                android_nav_bar_covering_point(
+                    Platform::Android,
+                    &elements,
+                    Point { x: 540, y },
+                    Some(&hidden_btn),
+                    screen,
+                ),
+                want,
+                "boundary y={y}"
+            );
+        }
+    }
+
+    #[test]
+    fn android_nav_bar_covering_point_skips_ios_raw_coords_and_self_target() {
+        let nav_bar = sample_el(
+            "",
+            None,
+            Some("android:id/navigationBarBackground"),
+            "android.view.View",
+            [0, 2337, 1080, 63],
+        );
+        let hidden_btn = sample_el(
+            "Show 10,000+ results",
+            None,
+            None,
+            "android.view.View",
+            [582, 2328, 470, 90],
+        );
+        let elements = vec![hidden_btn.clone(), nav_bar.clone()];
+        let screen = Some(ScreenSize::new(1080, 2400));
+
+        assert_eq!(
+            android_nav_bar_covering_point(
+                Platform::Ios,
+                &elements,
+                Point { x: 817, y: 2373 },
+                Some(&hidden_btn),
+                screen,
+            ),
+            None
+        );
+        assert_eq!(
+            android_nav_bar_covering_point(
+                Platform::Android,
+                &elements,
+                Point { x: 817, y: 2373 },
+                None,
+                screen,
+            ),
+            None
+        );
+        assert_eq!(
+            android_nav_bar_covering_point(
+                Platform::Android,
+                &elements,
+                Point { x: 540, y: 2370 },
+                Some(&nav_bar),
+                screen,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn android_nav_bar_covering_point_handles_systemui_landscape_and_malformed_frames() {
+        let btn = sample_el(
+            "Apply",
+            None,
+            None,
+            "android.widget.Button",
+            [2280, 500, 100, 80],
+        );
+
+        // SystemUI landscape side nav bar anchored to right edge of 2400x1080 display
+        let landscape_bar = sample_el(
+            "",
+            None,
+            Some("com.android.systemui:id/navigation_bar_frame"),
+            "android.widget.FrameLayout",
+            [2274, 0, 126, 1080],
+        );
+        assert_eq!(
+            android_nav_bar_covering_point(
+                Platform::Android,
+                &[btn.clone(), landscape_bar],
+                Point { x: 2330, y: 540 },
+                Some(&btn),
+                Some(ScreenSize::new(2400, 1080)),
+            ),
+            Some([2274, 0, 126, 1080])
+        );
+
+        // Oversized (> 25% of screen height) or floating center frames are ignored
+        let oversized = sample_el(
+            "",
+            None,
+            Some("android:id/navigationBarBackground"),
+            "android.view.View",
+            [0, 1200, 1080, 1200],
+        );
+        let floating = sample_el(
+            "",
+            None,
+            Some("android:id/navigationBarBackground"),
+            "android.view.View",
+            [0, 1000, 1080, 63],
+        );
+        assert_eq!(
+            android_nav_bar_covering_point(
+                Platform::Android,
+                &[btn.clone(), oversized, floating],
+                Point { x: 540, y: 1030 },
+                Some(&btn),
+                Some(ScreenSize::new(1080, 2400)),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn tap_sets_nav_bar_frame_for_selector_and_ref_but_not_raw_coords() {
+        let mut hidden_btn = sample_el(
+            "Show 10,000+ results",
+            Some("Show 10,000+ results"),
+            None,
+            "android.view.View",
+            [582, 2328, 470, 90],
+        );
+        hidden_btn.clickable = true;
+        let nav_bar = sample_el(
+            "",
+            None,
+            Some("android:id/navigationBarBackground"),
+            "android.view.View",
+            [0, 2337, 1080, 63],
+        );
+
+        // Cold selector tap
+        let mut engine = InteractEngine::new(MockBackend::new(
+            Platform::Android,
+            vec![hidden_btn.clone(), nav_bar.clone()],
+        ));
+        let sel_res = engine
+            .tap(&Target::Selector(Selector::text("Show 10,000+ results")))
+            .expect("selector tap dispatches non-blockingly");
+        assert_eq!(sel_res.point, Point { x: 817, y: 2373 });
+        assert_eq!(sel_res.nav_bar_frame, Some([0, 2337, 1080, 63]));
+
+        // Ref tap
+        let snap = engine.state().expect("state");
+        assert_eq!(snap.elements[0].r#ref.as_deref(), Some("e0"));
+        let ref_res = engine
+            .tap(&Target::Ref {
+                r#ref: "e0".to_string(),
+                seq: Some(snap.seq),
+            })
+            .expect("ref tap dispatches non-blockingly");
+        assert_eq!(ref_res.nav_bar_frame, Some([0, 2337, 1080, 63]));
+
+        // Explicit coordinate tap does not flag nav bar
+        let coord_res = engine
+            .tap(&Target::Coords(Point { x: 817, y: 2373 }))
+            .expect("coord tap");
+        assert_eq!(coord_res.nav_bar_frame, None);
     }
 }
