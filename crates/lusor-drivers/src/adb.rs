@@ -2045,9 +2045,17 @@ const DEFAULT_ADB_SERVER_PORT: u16 = 5037;
 
 #[cfg(any(windows, test))]
 fn is_adb_executable_path(program: &OsStr) -> bool {
-    Path::new(program)
-        .file_stem()
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("adb"))
+    let Some(raw) = program.to_str() else {
+        return Path::new(program)
+            .file_stem()
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("adb"));
+    };
+    let file_name = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let stem = file_name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .map_or(file_name, |(base, _)| base);
+    stem.eq_ignore_ascii_case("adb")
 }
 
 #[cfg(any(windows, test))]
