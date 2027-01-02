@@ -398,11 +398,10 @@ fn has_button_resource_id(id: &str) -> bool {
     matches!(sep, b'.' | b'_' | b'-' | b'/') && word.eq_ignore_ascii_case(b"button")
 }
 
-/// Returns `true` for an iOS `StaticText` that is really a search entry, such as the Google Maps
-/// "Search here" bar (#172). When the accessibility dump gives a custom search container no
-/// `Search Field`, `Text Field`, or `Button` role, it is reported as `StaticText` labeled "Query"
-/// with the visible prompt (or the typed query) in `value`, and `snapshot -i` would drop it.
-/// A plain label whose `value` merely repeats its text is not matched.
+/// Returns `true` for the iOS Google Maps search entry that is reported as `StaticText` (#172).
+/// A real-device dump exposes this node with accessibility identifier
+/// `SearchHeaderSearchTxtView`. That identifier does not depend on the displayed language,
+/// unlike the English label and prompt.
 fn is_ios_static_text_search_entry(el: &InteractElement) -> bool {
     let class = el.class.trim();
     if !(class.eq_ignore_ascii_case("StaticText")
@@ -410,19 +409,10 @@ fn is_ios_static_text_search_entry(el: &InteractElement) -> bool {
     {
         return false;
     }
-    let value = el.value.as_deref().map_or("", trim_js_whitespace);
-    if value.is_empty() {
-        return false;
-    }
-    let label = el
-        .text
+    el.id
         .as_deref()
-        .or(el.desc.as_deref())
-        .map_or("", trim_js_whitespace);
-    if label.eq_ignore_ascii_case(value) {
-        return false;
-    }
-    label.eq_ignore_ascii_case("Query") || value.eq_ignore_ascii_case("Search here")
+        .map(str::trim)
+        .is_some_and(|id| id == "SearchHeaderSearchTxtView")
 }
 
 /// Returns `true` when an element is likely interactive based on its class, resource ID, and state alone.
@@ -2859,13 +2849,13 @@ mod tests {
     fn interactive_snapshot_keeps_google_maps_ios_search_here_static_text() {
         // Tree shape reported in #172: the Google Maps search bar is a StaticText
         // labeled "Query" whose value is "Search here".
-        let tree = "Application, label: 'Maps'\n  StaticText, {{16.0, 62.0}, {358.0, 48.0}}, label: 'Query', value: Search here\n  Button, {{16.0, 130.0}, {90.0, 36.0}}, label: 'Directions'\n  StaticText, {{16.0, 200.0}, {200.0, 24.0}}, label: 'Plain label'\n  StaticText, {{16.0, 240.0}, {200.0, 24.0}}, label: 'Search here', value: Search here\n  StaticText, {{16.0, 280.0}, {200.0, 24.0}}, label: 'Query'";
+        let tree = "Application, label: 'Maps'\n  StaticText, {{16.0, 62.0}, {358.0, 48.0}}, identifier: 'SearchHeaderSearchTxtView', label: 'Query', value: Search here\n  Button, {{16.0, 130.0}, {90.0, 36.0}}, label: 'Directions'\n  StaticText, {{16.0, 200.0}, {200.0, 24.0}}, label: 'Plain label'\n  StaticText, {{16.0, 240.0}, {200.0, 24.0}}, label: 'Search here', value: Search here\n  StaticText, {{16.0, 280.0}, {200.0, 24.0}}, label: 'Query'\n  StaticText, {{16.0, 320.0}, {358.0, 48.0}}, identifier: 'SearchHeaderSearchTxtView', label: '查询', value: 在此处搜索";
         let mut elements = lusor_drivers::wda::parse_wda_a11y_tree(tree);
         for (i, el) in elements.iter_mut().enumerate() {
             el.r#ref = Some(format!("e{i}"));
         }
         let mut disabled_search = elements[0].clone();
-        disabled_search.r#ref = Some("e5".to_string());
+        disabled_search.r#ref = Some("e7".to_string());
         disabled_search.disabled = Some(true);
         elements.push(disabled_search);
         let screen = SnapshotScreen {
@@ -2898,14 +2888,18 @@ mod tests {
             "'Query' without a value kept: {compact}"
         );
         assert!(
-            !compact.contains("[e5]"),
+            !compact.contains("[e7]"),
             "disabled search bar kept: {compact}"
+        );
+        assert!(
+            compact.contains("[e5] text \"查询\" value=\"在此处搜索\""),
+            "localized search bar missing from -i: {compact}"
         );
 
         let json_val = snapshot_to_json(&screen, true);
         let elems = json_val["elements"].as_array().expect("elements array");
         let refs: Vec<&str> = elems.iter().filter_map(|e| e["ref"].as_str()).collect();
-        assert_eq!(refs, vec!["e0", "e1"], "{json_val}");
+        assert_eq!(refs, vec!["e0", "e1", "e5"], "{json_val}");
 
         let md = format_snapshot_markdown(&screen, true);
         assert!(md.contains("Query"), "{md}");
@@ -2913,56 +2907,63 @@ mod tests {
     }
 
     #[test]
-    fn ios_static_text_search_entry_matches_typed_query_and_prompt_value() {
-        let make = |class: &str, text: Option<&str>, value: Option<&str>| InteractElement {
-            r#ref: Some("e0".to_string()),
-            class: class.to_string(),
-            text: text.map(str::to_string),
-            desc: None,
-            id: None,
-            value: value.map(str::to_string),
-            frame: [16, 62, 358, 48],
-            clickable: false,
-            checked: None,
-            disabled: None,
-            selected: None,
-            focused: None,
-            range: None,
+    fn ios_static_text_search_entry_matches_search_header_identifier() {
+        let make = |class: &str, id: Option<&str>, text: Option<&str>, value: Option<&str>| {
+            InteractElement {
+                r#ref: Some("e0".to_string()),
+                class: class.to_string(),
+                text: text.map(str::to_string),
+                desc: None,
+                id: id.map(str::to_string),
+                value: value.map(str::to_string),
+                frame: [16, 62, 358, 48],
+                clickable: false,
+                checked: None,
+                disabled: None,
+                selected: None,
+                focused: None,
+                range: None,
+            }
         };
-        // Search bar after a query was entered: label stays "Query", value is the query.
+        // English prompt from the real-device dump.
         assert!(is_element_interactive(&make(
             "StaticText",
+            Some("SearchHeaderSearchTxtView"),
             Some("Query"),
-            Some("coffee")
+            Some("Search here")
         )));
-        // Prompt exposed as the value under another label.
+        // Same identifier with the Chinese label and prompt.
         assert!(is_element_interactive(&make(
             "XCUIElementTypeStaticText",
-            Some("Search"),
+            Some("SearchHeaderSearchTxtView"),
+            Some("查询"),
+            Some("在此处搜索")
+        )));
+        // English strings alone are not enough without the identifier.
+        assert!(!is_element_interactive(&make(
+            "StaticText",
+            None,
+            Some("Query"),
             Some("Search here")
         )));
-        // Not matched: Android TextView, no value, value equal to text, unrelated label/value.
         assert!(!is_element_interactive(&make(
             "android.widget.TextView",
+            Some("SearchHeaderSearchTxtView"),
             Some("Query"),
             Some("Search here")
         )));
         assert!(!is_element_interactive(&make(
             "StaticText",
-            Some("Query"),
+            Some("RootHeaderMicBtn"),
+            Some("Voice search"),
             None
         )));
-        assert!(!is_element_interactive(&make(
+        let mut disabled = make(
             "StaticText",
+            Some("SearchHeaderSearchTxtView"),
+            Some("Query"),
             Some("Search here"),
-            Some("Search here")
-        )));
-        assert!(!is_element_interactive(&make(
-            "StaticText",
-            Some("Version"),
-            Some("17.0")
-        )));
-        let mut disabled = make("StaticText", Some("Query"), Some("Search here"));
+        );
         disabled.disabled = Some(true);
         assert!(!is_element_interactive(&disabled));
     }
