@@ -1,8 +1,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { execFile, spawnSync } = require("node:child_process");
+const { execFile, spawn, spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
+const { once } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -368,15 +369,16 @@ test("rejects pre-existing symlink directory inside destination", (t) => {
   assert.equal(fs.existsSync(path.join(outside, "classes.dex")), false);
 });
 
-async function runDownloadCheck(t, archiveBuf) {
+async function runDownloadCheck(t, archiveBuf, beforeArchive = async () => {}) {
   const root = makeTempDir(t, "phone-zip-e2e-");
   const cacheDir = path.join(root, "cache");
   const archiveName = "phone-cli-v0.7.7-x86_64-pc-windows-msvc.zip";
   const sha = createHash("sha256").update(archiveBuf).digest("hex");
   const checksums = `${sha}  ${archiveName}\n`;
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     if (req.url === `/v0.7.7/${archiveName}`) {
+      await beforeArchive(cacheDir);
       res.writeHead(200, { "content-type": "application/zip" });
       res.end(archiveBuf);
       return;
@@ -480,4 +482,54 @@ test("end-to-end download distinguishes corrupt zip from missing phone.exe", asy
     missingRes.stderr,
     /Archive phone-cli-v0\.7\.7-x86_64-pc-windows-msvc\.zip did not contain phone\.exe/,
   );
+});
+
+test("uses the binary another launcher installed and started during the download", async (t) => {
+  const zipBuf = buildZip([{ name: "phone.exe", data: "MZ-windows-binary-content", method: 8 }]);
+  let running;
+  let stopped;
+  try {
+    const res = await runDownloadCheck(t, zipBuf, async (cacheDir) => {
+      const installed = path.join(cacheDir, "phone.exe");
+      fs.mkdirSync(cacheDir, { recursive: true });
+      fs.copyFileSync(process.execPath, installed);
+      running = spawn(installed, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      stopped = new Promise((resolve) => {
+        running.once("exit", resolve);
+        running.once("error", resolve);
+      });
+      await once(running, "spawn");
+    });
+    assert.equal(res.code, 0, res.stderr);
+    assert.equal(res.stdout, path.join(res.cacheDir, "phone.exe"));
+    assert.deepEqual(fs.readdirSync(res.cacheDir), ["phone.exe"]);
+  } finally {
+    if (running) {
+      running.kill();
+      await stopped;
+    }
+  }
+});
+
+test("uses an installed binary when the Android helper cannot be replaced", async (t) => {
+  const zipBuf = buildZip([
+    { name: "phone.exe", data: "MZ-windows-binary-content", method: 8 },
+    { name: "android-engine/classes.dex", data: "dex-payload-content", method: 8 },
+  ]);
+  const res = await runDownloadCheck(t, zipBuf, async (cacheDir) => {
+    // A directory at the destination makes the rename fail on every platform.
+    fs.mkdirSync(path.join(cacheDir, "android-engine", "classes.dex"), { recursive: true });
+    fs.writeFileSync(path.join(cacheDir, "phone.exe"), "installed by another launcher");
+  });
+  assert.equal(res.code, 0, res.stderr);
+  assert.equal(res.stdout, path.join(res.cacheDir, "phone.exe"));
+});
+
+test("still reports a failed install when no usable binary exists", async (t) => {
+  const zipBuf = buildZip([{ name: "phone.exe", data: "MZ-windows-binary-content", method: 8 }]);
+  const res = await runDownloadCheck(t, zipBuf, async (cacheDir) => {
+    fs.mkdirSync(path.join(cacheDir, "phone.exe"), { recursive: true });
+  });
+  assert.notEqual(res.code, 0);
+  assert.match(res.stderr, /rename/);
 });

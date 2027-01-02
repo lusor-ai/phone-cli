@@ -686,14 +686,27 @@ async function ensureDownloadedBinary(target) {
     if (!extractedBin) {
       throw new Error(`Archive ${archiveName} did not contain ${target.bin}`);
     }
-    installOptionalAndroidDex(tmpDir, cacheRoot);
-    if (process.platform !== "win32") {
-      fs.chmodSync(extractedBin, 0o755);
+    try {
+      installOptionalAndroidDex(tmpDir, cacheRoot);
+      if (process.platform !== "win32") {
+        fs.chmodSync(extractedBin, 0o755);
+      }
+      fs.renameSync(extractedBin, cachedBin);
+    } catch (err) {
+      // Windows cannot replace a running executable or a locked file. If another
+      // launcher finished installing while this one was downloading, use that copy.
+      if (!fileExists(cachedBin)) {
+        throw err;
+      }
     }
-    fs.renameSync(extractedBin, cachedBin);
     return cachedBin;
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Windows antivirus can briefly lock a newly extracted file. A leftover
+      // temporary directory must not fail the launch or hide the original error.
+    }
   }
 }
 
