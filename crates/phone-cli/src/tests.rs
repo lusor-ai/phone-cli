@@ -8772,7 +8772,9 @@ fn record_media_missing_dependency_argv_builders_and_fake_ffmpeg_adb_pipelines()
         Some(std::path::Path::new("-leading/audio.wav")),
         std::path::Path::new("-leading/out.mp4"),
     );
-    assert!(stitch_args.contains(&"./-leading/frames/step-%04d.png".to_string()));
+    // `Path::join` adds a backslash on Windows, and ffmpeg accepts both.
+    let frames = std::path::Path::new("-leading/frames").join("step-%04d.png");
+    assert!(stitch_args.contains(&format!("./{}", frames.display())));
     assert!(stitch_args.contains(&"./-leading/audio.wav".to_string()));
     assert!(stitch_args.contains(&"./-leading/out.mp4".to_string()));
     assert!(stitch_args.windows(2).any(|w| w == ["-frames:v", "5"]));
@@ -17066,6 +17068,19 @@ fn mcp_http_server_enforces_sessions_isolation_origin_host_bearer_and_delete() {
 }
 
 #[test]
+fn failed_tasklist_does_not_mark_a_process_dead() {
+    use crate::lease::tasklist_shows_pid;
+
+    let running = b"\"phone.exe\",\"4242\",\"Console\",\"1\",\"75,284 K\"\r\n";
+    assert!(tasklist_shows_pid(true, running, 4242));
+    assert!(!tasklist_shows_pid(true, running, 424));
+    let no_match = b"INFO: No tasks are running which match the specified criteria.\r\n";
+    assert!(!tasklist_shows_pid(true, no_match, 4242));
+    // A failed tasklist exits with 1 and writes only to stderr.
+    assert!(tasklist_shows_pid(false, b"", 4242));
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn device_lease_lifecycle_fencing_wait_expiry_and_dead_pid_reaping() {
     use crate::lease::{
@@ -17201,10 +17216,13 @@ fn device_lease_lifecycle_fencing_wait_expiry_and_dead_pid_reaping() {
     )
     .expect("release 3");
 
+    // The child runs until `wait` closes its stdin. On Windows one `tasklist` call can take longer
+    // than a short sleep.
     let mut child = std::process::Command::new("sh")
-        .args(["-c", "sleep 0.15"])
+        .args(["-c", "read -r _"])
+        .stdin(std::process::Stdio::piped())
         .spawn()
-        .expect("spawn short-lived child");
+        .expect("spawn child");
     let child_pid = child.id();
     assert!(is_pid_alive(child_pid));
 
