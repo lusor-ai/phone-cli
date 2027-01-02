@@ -3393,6 +3393,7 @@ pub fn fuse_ax_and_vision_with_image(
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable: false,
         });
     }

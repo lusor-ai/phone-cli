@@ -959,6 +959,9 @@ pub fn format_snapshot_compact(screen: &SnapshotScreen, interactive_only: bool) 
         if el.focused == Some(true) {
             out.push_str(" [focused]");
         }
+        if el.password == Some(true) {
+            out.push_str(" [password]");
+        }
         if let Some(occ_idx) = occluders.get(idx).copied().flatten() {
             let occ_ref = resolve_occluder_ref(screen, occ_idx);
             let _ = write!(out, " [occluded by {occ_ref}]");
@@ -1142,6 +1145,9 @@ fn append_markdown_element(
     if el.focused == Some(true) {
         out.push_str(" `[focused]`");
     }
+    if el.password == Some(true) {
+        out.push_str(" `[password]`");
+    }
     if let Some(occ_ref) = occluded_by {
         let _ = write!(out, " `[occluded by {occ_ref}]`");
     }
@@ -1244,6 +1250,9 @@ fn element_to_json(el: &InteractElement, idx: usize, occluded_by: Option<&str>) 
     }
     if let Some(f) = el.focused {
         obj.insert("focused".to_string(), json!(f));
+    }
+    if let Some(p) = el.password {
+        obj.insert("password".to_string(), json!(p));
     }
     if let Some(occ_ref) = occluded_by {
         obj.insert("occluded_by".to_string(), json!(occ_ref));
@@ -1379,7 +1388,48 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable,
+        }
+    }
+
+    #[test]
+    fn output_formats_show_password_flag_with_redacted_text() {
+        let xml = r#"<hierarchy rotation="0">
+  <node index="0" text="s3cret" resource-id="com.example.app:id/pin" class="android.widget.EditText" package="com.example.app" content-desc="PIN" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="true" selected="false" bounds="[100,500][980,620]" />
+</hierarchy>"#;
+        let mut elements: Vec<InteractElement> =
+            lusor_drivers::uiautomator::parse_uiautomator_xml(xml, ScreenSize::new(1080, 2400))
+                .iter()
+                .map(InteractElement::from_structured_node)
+                .collect();
+        elements[0].r#ref = Some("e0".to_string());
+        let screen = SnapshotScreen {
+            seq: 1,
+            size: Some(ScreenSize::new(1080, 2400)),
+            app: Some("com.example.app".to_string()),
+            elements,
+            formatted: None,
+        };
+
+        let compact = format_snapshot_compact(&screen, false);
+        assert!(compact.contains("[e0] "), "{compact}");
+        assert!(compact.contains(" [password]"), "{compact}");
+
+        let markdown = format_snapshot_markdown(&screen, false);
+        assert!(markdown.contains("**[e0]**"), "{markdown}");
+        assert!(markdown.contains(" `[password]`"), "{markdown}");
+
+        let json = snapshot_to_json(&screen, false);
+        let el = &json["elements"][0];
+        assert_eq!(el["ref"], json!("e0"));
+        assert_eq!(el["password"], json!(true));
+        assert!(el.get("text").is_none(), "{el}");
+        assert!(el.get("desc").is_none(), "{el}");
+
+        for out in [&compact, &markdown, &json.to_string()] {
+            assert!(!out.contains("s3cret"), "{out}");
+            assert!(!out.contains("PIN"), "{out}");
         }
     }
 
@@ -2248,6 +2298,7 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable: false,
         });
         for (idx, el) in elements.iter_mut().enumerate() {
@@ -2314,6 +2365,7 @@ mod tests {
                 disabled: None,
                 selected,
                 focused: None,
+                password: None,
                 range: None,
             };
         let mut disabled_tab = make_tab("e6", "DisabledTab", [1068, 256, 80, 101], None);
@@ -2525,6 +2577,7 @@ mod tests {
             disabled,
             selected: None,
             focused: None,
+            password: None,
             range: None,
         };
 
@@ -2583,6 +2636,7 @@ mod tests {
             disabled: None,
             selected: selected.then_some(true),
             focused: None,
+            password: None,
             range: None,
         }
     }

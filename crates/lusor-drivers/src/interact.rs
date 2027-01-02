@@ -77,6 +77,9 @@ pub struct InteractElement {
     /// Focused state when reported (for example Android `focused="true"` or iOS focus trait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused: Option<bool>,
+    /// Password field when reported (for example Android `password="true"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<bool>,
     /// Clickable state when reported (for example Android `clickable="true"`).
     /// Skipped during serialization so the public element JSON schema stays unchanged.
     #[serde(skip)]
@@ -102,6 +105,7 @@ impl InteractElement {
             selected: node.flags.selected,
             disabled: (!node.flags.enabled).then_some(true),
             focused: node.flags.focused.then_some(true),
+            password: node.flags.password,
             clickable: node.flags.clickable,
         }
     }
@@ -3300,6 +3304,7 @@ mod tests {
             selected: None,
             disabled: None,
             focused: None,
+            password: None,
             clickable: false,
         }
     }
@@ -5298,6 +5303,26 @@ mod tests {
 </hierarchy>"#;
 
     #[test]
+    fn carries_uiautomator_password_flag_and_keeps_text_redacted() {
+        let els = android_elements_from_xml(
+            r#"<hierarchy rotation="0">
+  <node index="0" text="s3cret" resource-id="com.example.app:id/pin" class="android.widget.EditText" package="com.example.app" content-desc="PIN" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="true" scrollable="false" long-clickable="false" password="true" selected="false" bounds="[100,500][980,620]" />
+  <node index="1" text="Save" resource-id="com.example.app:id/save" class="android.widget.Button" package="com.example.app" content-desc="" checkable="false" checked="false" clickable="true" enabled="true" focusable="true" focused="false" scrollable="false" long-clickable="false" password="false" selected="false" bounds="[100,700][500,820]" />
+</hierarchy>"#,
+        );
+        assert_eq!(els.len(), 2);
+        assert_eq!(els[0].password, Some(true));
+        assert_eq!(els[0].text, None);
+        assert_eq!(els[0].desc, None);
+        assert_eq!(els[1].password, None);
+
+        let json = serde_json::to_value(&els[0]).expect("serialize");
+        assert_eq!(json["password"], serde_json::json!(true));
+        let json = serde_json::to_value(&els[1]).expect("serialize");
+        assert!(json.get("password").is_none());
+    }
+
+    #[test]
     fn treats_parser_reported_unchecked_system_bars_as_transient_chrome() {
         let els = android_elements_from_xml(ANDROID_XML_WITH_BARS);
         assert_eq!(els.len(), 3, "the parser keeps both bar backgrounds");
@@ -5428,6 +5453,7 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
                     clickable: true,
                 }],
                 formatted: None,

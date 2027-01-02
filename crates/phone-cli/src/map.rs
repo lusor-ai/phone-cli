@@ -4618,6 +4618,7 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -4633,6 +4634,7 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
                     clickable: true,
                 },
                 InteractElement {
@@ -4648,6 +4650,7 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
                     clickable: false,
                 },
                 InteractElement {
@@ -4663,6 +4666,7 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
                     clickable: true,
                 },
                 InteractElement {
@@ -4678,6 +4682,7 @@ mod tests {
                     selected: None,
                     disabled: None,
                     focused: None,
+                    password: None,
                     clickable: true,
                 },
             ],
