@@ -192,7 +192,7 @@ function findLocalBinary(binName) {
     if (!fileExists(override)) {
       throw new Error(`PHONE_CLI_BIN does not point to an existing file: ${override}`);
     }
-    return override;
+    return path.basename(override) === override ? path.resolve(override) : override;
   }
 
   const pkgDir = path.resolve(__dirname, "..");
