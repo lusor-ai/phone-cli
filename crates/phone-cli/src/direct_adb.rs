@@ -40,7 +40,7 @@ use lusor_drivers::adb::{
     validate_open_url, validate_package_name, AdbConnection, AdbDevice, AdbDeviceState, DeviceOs,
     FormFactor, ANDROID_DISPLAY_SIZE_COMMAND, ANDROID_FOREGROUND_COMMAND,
     ANDROID_SCREEN_STATE_COMMAND, ANDROID_SOFT_KEYBOARD_COMMAND, ANDROID_TEXT_INPUT_COMMAND,
-    ASCII_CLIPBOARD_PASTE_MIN_CHARS, CLEAR_FALLBACK_DEL_COUNT,
+    ASCII_CLIPBOARD_PASTE_MIN_CHARS, CLEAR_FALLBACK_DEL_COUNT, MOVE_CARET_TO_END_SH,
 };
 use lusor_drivers::interact::{Frame, RawScreen};
 use lusor_drivers::uiautomator::{parse_uiautomator_snapshot, ScreenSize};
@@ -4953,6 +4953,16 @@ impl DirectAdbSession {
         let raw = self.shell(UI_DUMP_COMMAND).ok()?;
         let xml = extract_ui_xml(&raw)?;
         focused_edit_text_len(xml)
+    }
+
+    /// Moves the caret to the end of the focused field with [`MOVE_CARET_TO_END_SH`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DirectAdbError`] on shell failure.
+    pub fn move_caret_to_end(&mut self) -> Result<(), DirectAdbError> {
+        self.shell_checked(MOVE_CARET_TO_END_SH, "shell input move caret to end")?;
+        Ok(())
     }
 
     /// Types text into the currently focused Android field.

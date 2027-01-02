@@ -1344,6 +1344,20 @@ impl InteractBackend for LocalAdbBackend {
         Ok(())
     }
 
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        if self.dex.as_ref().is_some_and(|dex| dex.saw_empty(frame)) {
+            return Ok(());
+        }
+        if self.is_direct_adb() {
+            let sess = self.ensure_direct_session()?;
+            return sess.move_caret_to_end().map_err(|e| e.to_string());
+        }
+        let AdbTransportMode::System(client) = &self.transport else {
+            return Err("missing Android client".to_string());
+        };
+        client.move_caret_to_end().map_err(|e| e.to_string())
+    }
+
     fn set_value(&mut self, _frame: Frame, _value: &str) -> Result<(), String> {
         Err("set_value is not supported on Android".to_string())
     }
@@ -1767,6 +1781,18 @@ impl InteractBackend for LocalIosBackend {
         }
         validate_text(text).map_err(|e| e.to_string())?;
         self.inner.type_text(self.device.as_deref(), text, clear)
+    }
+
+    fn append_to_field(&mut self, _point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        validate_text(text).map_err(|e| e.to_string())?;
+        let Some(client) = &self.wda_client else {
+            return Ok(false);
+        };
+        let rect = format_rect(frame[0], frame[1], frame[2], frame[3]);
+        client
+            .append_text(&rect, text)
+            .map(|_| true)
+            .map_err(|e| e.to_string())
     }
 
     fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
@@ -5225,6 +5251,16 @@ impl InteractBackend for LocalEngineBackend {
         self.inner.type_text_humanized(text, clear)
     }
 
+    fn append_to_field(&mut self, point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        self.check_active_lease()?;
+        self.inner.append_to_field(point, frame, text)
+    }
+
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        self.check_active_lease()?;
+        self.inner.move_caret_to_end(frame)
+    }
+
     fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
         self.check_active_lease()?;
         self.inner.set_value(frame, value)
@@ -5590,6 +5626,26 @@ impl InteractBackend for BoxedLocalBackend {
             Self::Vphone(b) => b.type_text(text, clear),
             Self::X86sim(b) => b.type_text(text, clear),
             Self::MacOs(b) => b.type_text(text, clear),
+        }
+    }
+
+    fn append_to_field(&mut self, point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        match self {
+            Self::Android(b) => b.append_to_field(point, frame, text),
+            Self::Ios(b) => b.append_to_field(point, frame, text),
+            Self::Vphone(b) => b.append_to_field(point, frame, text),
+            Self::X86sim(b) => b.append_to_field(point, frame, text),
+            Self::MacOs(b) => b.append_to_field(point, frame, text),
+        }
+    }
+
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        match self {
+            Self::Android(b) => b.move_caret_to_end(frame),
+            Self::Ios(b) => b.move_caret_to_end(frame),
+            Self::Vphone(b) => b.move_caret_to_end(frame),
+            Self::X86sim(b) => b.move_caret_to_end(frame),
+            Self::MacOs(b) => b.move_caret_to_end(frame),
         }
     }
 
@@ -6158,6 +6214,21 @@ pub fn execute_engine_type_with_humanize<B: InteractBackend>(
 
 const UNFOCUSED_TYPE_WARNING: &str = "no element was focused in the last snapshot; keystrokes may be ignored. Target a field with --ref (e.g. phone type --ref <ref> \"<text>\").";
 
+const KEPT_TEXT_WARNING: &str = "the field already had text, and the new text was added to it. Read the field before you submit, or type with --clear to replace what was there.";
+
+/// Warns when typing without `clear` lands in an iOS field that already holds text, such as an
+/// unsent draft. iOS reports a field's own text as its value, apart from its placeholder.
+fn kept_text_warning(
+    platform: Platform,
+    field: Option<&lusor_drivers::InteractElement>,
+    clear: bool,
+) -> Option<&'static str> {
+    let appends = platform == Platform::Ios
+        && !clear
+        && field.is_some_and(lusor_drivers::InteractElement::is_filled_text_field);
+    appends.then_some(KEPT_TEXT_WARNING)
+}
+
 fn unfocused_snapshot_warning<B: InteractBackend>(
     engine: &InteractEngine<B>,
 ) -> Option<&'static str> {
@@ -6191,7 +6262,7 @@ fn execute_engine_type_with_point<B: InteractBackend>(
     let mut target_ref: Option<String> = None;
     let mut target_label: Option<String> = None;
     let mut target_point: Option<Point> = None;
-    let mut warning: Option<&'static str> = None;
+    let warning: Option<&'static str>;
 
     if let Some(target) = &spec.target {
         let dispatch = if humanize {
@@ -6205,11 +6276,16 @@ fn execute_engine_type_with_point<B: InteractBackend>(
                 resolved
             }
         };
+        warning = kept_text_warning(engine.platform(), resolved.element.as_ref(), spec.clear);
         target_point = Some(resolved.point);
         target_ref = resolved.r#ref;
         target_label = resolved.semantic_label;
     } else {
-        warning = unfocused_snapshot_warning(engine);
+        let focused = engine
+            .active_snapshot()
+            .and_then(|snap| snap.elements.iter().find(|el| el.focused == Some(true)));
+        warning = kept_text_warning(engine.platform(), focused, spec.clear)
+            .or_else(|| unfocused_snapshot_warning(engine));
         if humanize {
             engine.type_text_humanized(&spec.text, spec.clear)
         } else {
@@ -7302,6 +7378,35 @@ mod tests {
     }
 
     #[test]
+    fn typing_into_a_field_that_holds_text_warns_on_ios_unless_cleared() {
+        let field = |class: &str, value: Option<&str>| InteractElement {
+            r#ref: None,
+            frame: [79, 516, 262, 40],
+            text: Some("Message".to_string()),
+            desc: None,
+            id: Some("messageBodyField".to_string()),
+            class: class.to_string(),
+            value: value.map(ToString::to_string),
+            range: None,
+            checked: None,
+            selected: None,
+            disabled: None,
+            focused: Some(true),
+            clickable: true,
+        };
+        let draft = field("TextField", Some("Dinner at 7, is that ok?"));
+        let empty = field("TextField", None);
+        let button = field("Button", Some("On"));
+        let warns = |platform, el, clear| kept_text_warning(platform, Some(el), clear).is_some();
+
+        assert!(warns(Platform::Ios, &draft, false));
+        assert!(!warns(Platform::Ios, &draft, true));
+        assert!(!warns(Platform::Ios, &empty, false));
+        assert!(!warns(Platform::Ios, &button, false));
+        assert!(!warns(Platform::Android, &draft, false));
+    }
+
+    #[test]
     fn execute_engine_type_allows_tab_on_apple_platform() {
         let taps = Arc::new(AtomicUsize::new(0));
         let types = Arc::new(AtomicUsize::new(0));
@@ -7362,6 +7467,63 @@ mod tests {
         fn is_alive(&mut self) -> bool {
             self.alive
         }
+    }
+
+    struct TwoFieldsDexTransport;
+
+    impl crate::android_dex::DexLineTransport for TwoFieldsDexTransport {
+        fn roundtrip(&mut self, _request_line: &str) -> Result<String, AndroidDexError> {
+            let field = |text: &str, top: i32| {
+                json!({
+                    "class_name": "android.widget.EditText",
+                    "text": text,
+                    "hint": "Search settings",
+                    "bounds": { "left": 48, "top": top, "right": 1032, "bottom": top + 120 },
+                    "depth": 1,
+                    "visibility_pct": 100,
+                    "flags": { "clickable": true, "focusable": true, "enabled": true }
+                })
+            };
+            Ok(json!({
+                "id": 1,
+                "ok": true,
+                "seq": 1,
+                "data": { "capture": {
+                    "screen_dimensions": { "width": 1080, "height": 2400 },
+                    "nodes": [field("", 400), field("Buy bread", 600)]
+                } }
+            })
+            .to_string())
+        }
+
+        fn transport_label(&self) -> &'static str {
+            "mock-two-fields"
+        }
+
+        fn is_alive(&mut self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn caret_step_is_skipped_for_a_field_the_helper_reports_as_empty() {
+        let dex = AndroidDexClient::from_transport(
+            "emulator-5554".to_string(),
+            Box::new(TwoFieldsDexTransport),
+        );
+        let no_adb = AdbClient::new("emulator-5554").with_adb_path("/nonexistent/adb".to_string());
+        let mut backend = LocalAdbBackend::with_dex(no_adb, dex);
+
+        let screen = backend.read_screen().expect("read screen");
+        let [empty, filled] = &screen.elements[..] else {
+            panic!("expected two fields, got {:?}", screen.elements);
+        };
+        assert_eq!(empty.text.as_deref(), Some("Search settings"));
+        assert_eq!(filled.text.as_deref(), Some("Buy bread"));
+
+        // Without an adb binary, only a step that sends nothing can succeed.
+        assert_eq!(backend.move_caret_to_end(empty.frame), Ok(()));
+        assert!(backend.move_caret_to_end(filled.frame).is_err());
     }
 
     #[test]

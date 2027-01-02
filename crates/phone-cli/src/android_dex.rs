@@ -26,7 +26,7 @@ use lusor_drivers::humanize::{
     SwipeCatchOpts, MAX_DEX_HUMANIZED_TYPE_CHARS, SWIPE_CATCH_MAX_AFTER_MS,
     SWIPE_CATCH_MAX_DURATION_MS, SWIPE_CATCH_MAX_HOLD_MS, SWIPE_CATCH_MIN_HOLD_MS,
 };
-use lusor_drivers::interact::{InteractElement, RawScreen};
+use lusor_drivers::interact::{Frame, InteractElement, RawScreen};
 use lusor_drivers::uiautomator::{
     apply_paint_order_permutation, paint_order_permutation_for_flat_nodes, recover_control_names,
     ScreenSize,
@@ -1235,6 +1235,7 @@ pub struct AndroidDexClient {
     next_id: u64,
     last_seq: u64,
     version_cache: Option<Box<DexVersionInfo>>,
+    empty_fields: Vec<Frame>,
 }
 
 impl AndroidDexClient {
@@ -1330,6 +1331,7 @@ impl AndroidDexClient {
             next_id: 1,
             last_seq: 0,
             version_cache: None,
+            empty_fields: Vec::new(),
         }
     }
 
@@ -1571,11 +1573,18 @@ impl AndroidDexClient {
             AndroidDexError::Protocol("snapshot reply missing 'data.capture'".to_string())
         })?;
         let screen = parse_dex_capture_to_raw_screen(capture)?;
+        self.empty_fields = empty_text_fields(capture);
         Ok(DexSnapshotResult {
             seq: data.get("seq").and_then(Value::as_u64).unwrap_or(seq),
             took_ms,
             screen,
         })
+    }
+
+    /// Returns `true` when the last snapshot showed a text field at `frame` with no text in it.
+    #[must_use]
+    pub fn saw_empty(&self, frame: Frame) -> bool {
+        self.empty_fields.contains(&frame)
     }
 
     /// Dispatches a tap at non-negative `(x, y)` coordinates.
@@ -1931,6 +1940,28 @@ impl AndroidDexClient {
         let _ = self.call("shutdown", None)?;
         Ok(())
     }
+}
+
+/// Frames of the text fields that hold no text. The helper reports their placeholder in `hint`,
+/// and [`parse_dex_capture_to_raw_screen`] shows it as their text.
+fn empty_text_fields(capture: &Value) -> Vec<Frame> {
+    let text = |node: &Value, key: &str| {
+        let value = node.get(key).and_then(Value::as_str);
+        value.unwrap_or_default().to_string()
+    };
+    let nodes = capture.get("nodes").and_then(Value::as_array);
+    nodes
+        .into_iter()
+        .flatten()
+        .filter(|node| text(node, "class_name").ends_with("EditText"))
+        .filter(|node| text(node, "text").is_empty())
+        .filter_map(|node| {
+            let bounds = node.get("bounds")?;
+            let [left, top, right, bottom] =
+                ["left", "top", "right", "bottom"].map(|side| json_i32(bounds.get(side)));
+            Some([left, top, right - left, bottom - top])
+        })
+        .collect()
 }
 
 /// Converts a `UiCapture` JSON object from `LocalDaemon` (`data.capture`) into a [`RawScreen`]
@@ -2679,6 +2710,7 @@ mod tests {
             next_id: 1,
             last_seq: 0,
             version_cache: None,
+            empty_fields: Vec::new(),
         };
         let err = client
             .type_text("hello\tworld", true)

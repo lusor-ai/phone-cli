@@ -250,6 +250,14 @@ impl InteractBackend for BoxedWarmBackend {
         self.inner.type_text_humanized(text, clear)
     }
 
+    fn append_to_field(&mut self, point: Point, frame: Frame, text: &str) -> Result<bool, String> {
+        self.inner.append_to_field(point, frame, text)
+    }
+
+    fn move_caret_to_end(&mut self, frame: Frame) -> Result<(), String> {
+        self.inner.move_caret_to_end(frame)
+    }
+
     fn set_value(&mut self, frame: Frame, value: &str) -> Result<(), String> {
         self.inner.set_value(frame, value)
     }

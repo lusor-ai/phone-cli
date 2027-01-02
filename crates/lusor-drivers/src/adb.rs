@@ -175,6 +175,11 @@ const KEYCODE_BACKSLASH: u32 = 73;
 const KEYCODE_SEMICOLON: u32 = 74;
 const KEYCODE_APOSTROPHE: u32 = 75;
 const KEYCODE_SLASH: u32 = 76;
+/// Shell line that moves the caret to the end of the focused field in one round trip.
+///
+/// Presses Ctrl+End on Android 13+ (API 33+). Older builds drop the Ctrl key, so they get
+/// `KEYCODE_MOVE_END`, which reaches the end of the current line.
+pub const MOVE_CARET_TO_END_SH: &str = "[ \"$(getprop ro.build.version.sdk)\" -ge 33 ] 2>/dev/null && input keycombination 113 123 || input keyevent 123";
 const KEYCODE_PASTE: u32 = 279;
 const ANDROID_KEYCOMBINATION_MIN_SDK: u32 = 33;
 
@@ -3089,6 +3094,16 @@ impl AdbClient {
         focused_edit_text_len(&xml)
     }
 
+    /// Moves the caret to the end of the focused field with [`MOVE_CARET_TO_END_SH`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `adb` fails.
+    pub fn move_caret_to_end(&self) -> Result<(), AdbError> {
+        self.run_shell_checked(&[MOVE_CARET_TO_END_SH], "shell input move caret to end")?;
+        Ok(())
+    }
+
     fn type_ascii_chunks(&self, line: &str) -> Result<(), AdbError> {
         let chunks = encode_adb_text_args(line);
         for (idx, chunk) in chunks.iter().enumerate() {
@@ -4402,6 +4417,38 @@ exit 0"#,
             !calls.contains("keyevent 279"),
             "must not fall back to keyevent 279 when Ctrl+V succeeds: {calls}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moves_caret_to_end_in_one_call_with_ctrl_only_where_android_honors_it() {
+        for (api, expected) in [
+            ("33", "input keycombination 113 123\n"),
+            ("31", "input keyevent 123\n"),
+            ("", "input keyevent 123\n"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let log = tmp.path().join("calls.log");
+            let keys = tmp.path().join("keys.log");
+            // Runs the shell line the way the phone would, with stand-ins for its two commands.
+            let stub = write_stub_adb(
+                tmp.path(),
+                &format!(
+                    r#"printf 'adb call\n' >> "{}"
+getprop() {{ printf '{api}\n'; }}
+input() {{ printf 'input %s\n' "$*" >> "{}"; }}
+eval "$4""#,
+                    log.display(),
+                    keys.display()
+                ),
+            );
+
+            let client = AdbClient::new("emulator-5554").with_adb_path(stub.display().to_string());
+            client.move_caret_to_end().expect("move caret");
+
+            assert_eq!(std::fs::read_to_string(&keys).expect("keys"), expected);
+            assert_eq!(std::fs::read_to_string(&log).expect("log"), "adb call\n");
+        }
     }
 
     #[cfg(unix)]

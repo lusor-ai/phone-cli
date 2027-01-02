@@ -444,6 +444,21 @@ impl WdaClient {
         )
     }
 
+    /// Types `text` after the text already in the field at `rect` via `POST /inputs/type`.
+    ///
+    /// Given a `rect`, the runner focuses the field and proves the caret is at the end of its
+    /// text before it types. It refuses, and types nothing, when it cannot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WdaError`] on transport or HTTP error.
+    pub fn append_text(&self, rect: &str, text: &str) -> Result<Value, WdaError> {
+        self.post_json(
+            "/inputs/type",
+            &json!({ "rect": rect, "text": text, "clear": false }),
+        )
+    }
+
     /// Sets an iOS `PickerWheel` value directly via `POST /inputs/set_value`.
     ///
     /// # Errors
@@ -1104,6 +1119,23 @@ mod tests {
 
         let key_err = client.press_key("Tab").expect_err("Tab unsupported on iOS");
         assert!(matches!(key_err, WdaError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn append_text_sends_the_field_rect_so_the_runner_checks_the_caret() {
+        let server = MockServer::start(vec![(200, json!({ "ok": true }).to_string())]);
+        let client = WdaClient::new(&server.url).expect("create client");
+
+        client
+            .append_text("{{79,516},{262,40}}", " today")
+            .expect("append");
+
+        let recorded = server.finish();
+        assert_eq!(recorded[0].path, "/inputs/type");
+        assert_eq!(
+            serde_json::from_str::<Value>(&recorded[0].body).expect("json body"),
+            json!({ "rect": "{{79,516},{262,40}}", "text": " today", "clear": false })
+        );
     }
 
     #[test]
