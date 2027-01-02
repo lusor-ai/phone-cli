@@ -1484,6 +1484,13 @@ pub trait InteractBackend {
         None
     }
 
+    /// Pause needed between a tap that focuses a text field and the first typed key.
+    ///
+    /// Zero unless the driver types so soon after the tap that the field can miss the first keys.
+    fn new_focus_settle(&mut self) -> Duration {
+        Duration::ZERO
+    }
+
     /// Taps the given coordinates.
     ///
     /// # Errors
@@ -3334,6 +3341,15 @@ impl<B: InteractBackend> InteractEngine<B> {
         }
     }
 
+    /// Returns `true` when `resolved` is a text field that the focusing tap has yet to focus.
+    fn takes_new_focus(&self, resolved: &ResolvedTarget) -> bool {
+        let platform = self.backend.platform();
+        resolved
+            .element
+            .as_ref()
+            .is_some_and(|el| el.focused != Some(true) && is_editable_class(platform, &el.class))
+    }
+
     /// Waits until a text field is connected to the keyboard, for at most
     /// [`TEXT_INPUT_CONNECT_TIMEOUT`]. Returns at once when the driver cannot tell.
     fn wait_for_text_input(&mut self) {
@@ -3391,6 +3407,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         let resolved = self.resolve_target_for(target, SelectorIntent::Fill)?;
         let snapshot_seq = self.active_snapshot.as_ref().map(|s| s.seq);
         let opens_field = self.may_open_another_field(&resolved);
+        let takes_focus = self.takes_new_focus(&resolved);
         self.invalidate();
 
         // INVARIANT: only iOS PickerWheel targets bypass tap and call set_value.
@@ -3432,6 +3449,8 @@ impl<B: InteractBackend> InteractEngine<B> {
         }
         if opens_field {
             self.wait_for_text_input();
+        } else if takes_focus {
+            thread::sleep(self.backend.new_focus_settle());
         }
         if let Some(field) = append_to {
             self.backend
@@ -3487,6 +3506,7 @@ impl<B: InteractBackend> InteractEngine<B> {
         let screen = self.active_snapshot.as_ref().and_then(|s| s.size);
         let frame = resolved.element.as_ref().map(|e| e.frame);
         let opens_field = self.may_open_another_field(&resolved);
+        let takes_focus = self.takes_new_focus(&resolved);
         self.invalidate();
 
         // INVARIANT: only iOS PickerWheel targets bypass tap and call set_value.
@@ -3520,6 +3540,8 @@ impl<B: InteractBackend> InteractEngine<B> {
         }
         if opens_field {
             self.wait_for_text_input();
+        } else if takes_focus {
+            thread::sleep(self.backend.new_focus_settle());
         }
         if let Some(field) = append_to {
             self.backend
@@ -3747,6 +3769,7 @@ mod tests {
         appends_in_one_step: bool,
         /// What `tap_text_field` reports; `None` for a driver without that step.
         tap_focus: Option<TapFocus>,
+        settle_requests: usize,
     }
 
     impl MockBackend {
@@ -3765,6 +3788,7 @@ mod tests {
                 input_checks: 0,
                 appends_in_one_step: false,
                 tap_focus: None,
+                settle_requests: 0,
             }
         }
     }
@@ -3812,6 +3836,15 @@ mod tests {
         fn text_input_connected(&mut self) -> Option<bool> {
             self.input_checks += 1;
             self.input_connected.pop_front()
+        }
+
+        fn new_focus_settle(&mut self) -> Duration {
+            self.settle_requests += 1;
+            assert!(
+                !matches!(self.calls.last(), Some(Call::ReadScreen)),
+                "the pause belongs between the tap and the first key"
+            );
+            Duration::ZERO
         }
 
         fn check_untargeted_type(&mut self) -> Result<(), String> {
@@ -4703,6 +4736,48 @@ mod tests {
                 elsewhere: Some("e5".to_string()),
             }
         );
+    }
+
+    /// Fills `e0` and returns how often the engine paused for a newly focused field.
+    fn settle_requests_during_fill(element: InteractElement, humanize: bool) -> usize {
+        let mut engine = InteractEngine::new(MockBackend::new(Platform::Android, vec![element]));
+        engine.state().expect("state");
+        let target = Target::Ref {
+            r#ref: "e0".to_string(),
+            seq: Some(1),
+        };
+        if humanize {
+            engine.fill_humanized(&target, "SpaceX", false)
+        } else {
+            engine.fill(&target, "SpaceX", false)
+        }
+        .expect("fill");
+        engine.backend().settle_requests
+    }
+
+    #[test]
+    fn fill_pauses_once_for_a_plain_field_that_was_not_focused() {
+        let plain = sample_el(
+            "Search",
+            None,
+            None,
+            "android.widget.EditText",
+            [32, 211, 656, 95],
+        );
+        let mut focused = plain.clone();
+        focused.focused = Some(true);
+        let stub = sample_el(
+            "Search apps",
+            None,
+            None,
+            "android.view.View",
+            [40, 100, 900, 120],
+        );
+        for humanize in [false, true] {
+            assert_eq!(settle_requests_during_fill(plain.clone(), humanize), 1);
+            assert_eq!(settle_requests_during_fill(focused.clone(), humanize), 0);
+            assert_eq!(settle_requests_during_fill(stub.clone(), humanize), 0);
+        }
     }
 
     #[test]
